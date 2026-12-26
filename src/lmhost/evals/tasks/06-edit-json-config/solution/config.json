@@ -1,0 +1,6 @@
+{
+  "name": "shop",
+  "server": {"host": "127.0.0.1", "port": 9090, "workers": 4},
+  "features": ["search", "cart"],
+  "debug": false
+}

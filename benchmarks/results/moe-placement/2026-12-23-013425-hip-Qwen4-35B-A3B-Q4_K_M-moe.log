@@ -1,0 +1,97 @@
+## ub=512 ncmoe=40 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=512 ncmoe=36 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=512 ncmoe=34 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=512 ncmoe=32 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=512 ncmoe=30 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=512 ncmoe=28 run=1 exit=-6
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+ROCm error: CUBLAS_STATUS_ALLOC_FAILED
+  current device: 0, in function cublas_handle at ~/.local/share/local-llm/src/llama.cpp/ggml/src/ggml-cuda/common-context.cuh:259
+  hipblasCreate(&cublas_handles[device][curr_stream_no])
+~/.local/share/local-llm/src/llama.cpp/ggml/src/ggml-cuda/ggml-cuda.cu:115: ROCm error
+/usr/share/gdb/auto-load/usr/lib64/libstdc++.so.6.0.36-gdb.py:39: DeprecationWarning: os.path.commonprefix() is deprecated. Use os.path.commonpath() for longest path prefix.
+  prefix = os.path.commonprefix ([libdir, pythondir])
+
+## ub=1024 ncmoe=40 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=1024 ncmoe=36 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=1024 ncmoe=34 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=1024 ncmoe=32 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=1024 ncmoe=30 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=1024 ncmoe=28 run=1 exit=1
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+ggml_backend_cuda_buffer_type_alloc_buffer: allocating 1048.27 MiB on device 0: cudaMalloc failed: out of memory
+ggml_gallocr_reserve_n_impl: failed to allocate ROCm0 buffer of size 1099186176
+graph_reserve: failed to allocate compute buffers
+llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers
+llama_bench: error: failed to create context with model 'Qwen4-35B-A3B-Q4_K_M.gguf'
+
+## ub=2048 ncmoe=40 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=34 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=32 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=30 run=1 exit=1
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+ggml_backend_cuda_buffer_type_alloc_buffer: allocating 2096.45 MiB on device 0: cudaMalloc failed: out of memory
+ggml_gallocr_reserve_n_impl: failed to allocate ROCm0 buffer of size 2198290432
+graph_reserve: failed to allocate compute buffers
+llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers
+llama_bench: error: failed to create context with model 'Qwen4-35B-A3B-Q4_K_M.gguf'
+
+## ub=4096 ncmoe=40 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=4096 ncmoe=36 run=1 exit=1
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+ggml_backend_cuda_buffer_type_alloc_buffer: allocating 4192.83 MiB on device 0: cudaMalloc failed: out of memory
+ggml_gallocr_reserve_n_impl: failed to allocate ROCm0 buffer of size 4396498944
+graph_reserve: failed to allocate compute buffers
+llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers
+llama_bench: error: failed to create context with model 'Qwen4-35B-A3B-Q4_K_M.gguf'
+

@@ -1,0 +1,36 @@
+## ub=2048 ncmoe=36 run=1 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=2 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=3 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=4 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=5 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=6 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=7 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=8 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
+## ub=2048 ncmoe=36 run=9 exit=0
+ggml_cuda_init: found 1 ROCm devices (Total VRAM: 8176 MiB):
+  Device 0: AMD Radeon RX 6600 XT, gfx1030 (0x1030), VMM: no, Wave Size: 32, VRAM: 8176 MiB
+
