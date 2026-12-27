@@ -3,7 +3,7 @@
 import shutil
 import subprocess
 
-from . import builds, config, paths, releases, selftest, strata
+from . import builds, config, gpu, paths, releases, selftest, strata
 from .builds import LlmError
 
 SPEED_SHARE = 0.9
@@ -166,7 +166,7 @@ def built(cfg, engine, ref, now):
     """A build of `ref` that is not current, such as one that an earlier update held back.
     A build of another backend, or a ROCm build made before a ROCm update or for another GPU target,
     is not reused."""
-    rocm, target = builds.rocm_versions(), cfg["gpu"]["build_target"]
+    rocm, target = builds.rocm_versions(), gpu.target(cfg)
 
     def reusable(build):
         record = builds.info(build)

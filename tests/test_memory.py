@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from lmhost import cli, config, memory
+from reference import REFERENCE
 
 PRESSURE = (
     "some avg10=1.25 avg60=0.50 avg300=0.10 total=123\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
@@ -53,7 +54,7 @@ class ResidentTest(unittest.TestCase):
 
 class StatusRowsTest(unittest.TestCase):
     def rows(self, state):
-        cfg = config.parse("")
+        cfg = config.parse(REFERENCE)
         with tempfile.TemporaryDirectory() as tmp:
             model = Path(tmp) / "m"
             model.write_bytes(b"x" * (1 << 20))

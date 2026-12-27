@@ -21,7 +21,7 @@ RUNS = 2
 
 
 def no_model(engine):
-    return f"no preset uses {engine}, so there is no model to test it with"
+    return f"no preset uses {engine}, so there is no model to test it with: lmhost model add <file> adds one"
 
 
 def port(cfg):
@@ -59,7 +59,7 @@ def running(cfg, model, build, log):
         proc = subprocess.Popen(
             argv,
             cwd=cwd,
-            env={**os.environ, **engines.gpu_env(cfg)},
+            env={**os.environ, **engines.gpu_env(cfg, build)},
             stdout=out,
             stderr=subprocess.STDOUT,
             start_new_session=True,

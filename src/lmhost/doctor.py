@@ -80,8 +80,33 @@ def check_service(r, cfg):
         )
 
 
+def check_gpu_target(r, cfg):
+    strata_used = any(config.preset(cfg, i)["engine"] == "strata" for i in cfg["models"])
+    if cfg["llama"]["backend"] != "rocm" and not strata_used:
+        r.ok("GPU target: not needed, llama.cpp is built with Vulkan")
+        return
+    version, build_target = gpu.gfx_version(), gpu.target(cfg)
+    gpu_name = f"GPU {gpu.gfx_name(version)}" if version else ""
+    if build_target:
+        override = gpu.override(cfg, build_target)
+        detail = f" with HSA_OVERRIDE_GFX_VERSION={override}" if override else ""
+        r.ok(f"{gpu_name or 'GPU'}: ROCm builds are made for {build_target}{detail}")
+    elif version is None:
+        r.fail("the kernel's topology names no GPU target", "set gpu.build_target and gpu.hsa_override")
+    elif not gpu.ROCBLAS.is_dir():
+        r.fail(
+            f"{gpu_name}: rocBLAS is missing, so lmhost cannot choose a build target",
+            "sudo dnf install rocblas-devel",
+        )
+    else:
+        r.fail(
+            f"{gpu_name}: Fedora's rocBLAS has no kernels for it", "set gpu.build_target and gpu.hsa_override"
+        )
+
+
 def check_build(r, cfg, engine):
-    selected = engine == config.selected(cfg)["engine"]
+    chosen = config.preset(cfg, cfg["model"])
+    selected = chosen is not None and engine == chosen["engine"]
     model = config.model_for(cfg, engine)
     if model is None:
         r.ok(f"{engine}: skipped, no preset uses it")
@@ -91,7 +116,7 @@ def check_build(r, cfg, engine):
         (r.fail if selected else r.warn)(f"{engine}: no build", f"lmhost engine install {engine}")
         return
     record = builds.info(build)
-    env = {**os.environ, **engines.gpu_env(cfg)}
+    env = {**os.environ, **engines.gpu_env(cfg, build)}
     if engine == "llama":
         probe = [build / "bin/llama-server", "--version"]
     else:
@@ -112,6 +137,12 @@ def check_build(r, cfg, engine):
             f" the settings ask for {cfg['llama']['backend']}",
             "lmhost engine update llama --rebuild",
         )
+    made_for, target = record.get("gpu_target"), gpu.target(cfg)
+    if builds.backend(record) == "rocm" and made_for and target and made_for != target:
+        r.fail(
+            f"{engine}: build {build.name} is made for {made_for}, the GPU target is {target}",
+            f"lmhost engine update {engine} --rebuild",
+        )
     changed = builds.rocm_changes(record)
     if changed:
         r.fail(
@@ -129,6 +160,9 @@ def check_build(r, cfg, engine):
 
 
 def check_model(r, cfg):
+    if config.preset(cfg, cfg["model"]) is None:
+        r.fail("no model preset", "lmhost model add <file>")
+        return
     model = config.model_file(cfg)
     fix = f"set models.{cfg['model']}.file with lmhost config edit"
     if not model.is_file():
@@ -176,6 +210,7 @@ def check_system(r, cfg):
         )
     else:
         r.ok(f"GPU visible ({gpu.vram_mib(dev)[1]} MiB VRAM)")
+    check_gpu_target(r, cfg)
     for folder in (paths.DATA, paths.MODELS):
         target = folder if folder.exists() else paths.HOME
         free = shutil.disk_usage(target).free >> 30
@@ -201,7 +236,7 @@ def check_system(r, cfg):
 
 
 def check_memory(r, cfg):
-    model = config.selected(cfg)
+    model = config.preset(cfg, cfg["model"])
     if memory.zram_only() and memory.swappiness() != SWAPPINESS:
         fix = [f"printf 'vm.swappiness = {SWAPPINESS}\\n' | sudo tee /etc/sysctl.d/90-lmhost.conf"]
         if SYSCTL_CONF.is_file() and re.search(r"(?m)^\s*vm\.swappiness", SYSCTL_CONF.read_text()):
@@ -211,7 +246,7 @@ def check_memory(r, cfg):
             "\n           ".join(fix + ["sudo sysctl --system"]),
         )
     log = paths.LOGS / "strata.log"
-    if model["engine"] == "strata" and cfg["strata"]["kv"] == "int8" and log.is_file():
+    if model and model["engine"] == "strata" and cfg["strata"]["kv"] == "int8" and log.is_file():
         slots = SLOTS.findall(log.read_text(errors="replace"))
         if slots and int(slots[-1]) < FULL_SLOTS * 0.8:
             r.warn(

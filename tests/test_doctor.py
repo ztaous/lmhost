@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from lmhost import config, doctor, opencode, paths
+from reference import GFX1032, REFERENCE
 from test_gguf import META, TENSORS, model_file
 
 
@@ -23,7 +24,7 @@ class ToolTest(unittest.TestCase):
             mock.patch("sys.stdout", new_callable=io.StringIO) as out,
         ):
             run.return_value.stdout = ""
-            doctor.check_system(report, cfg or config.parse(""))
+            doctor.check_system(report, cfg or config.parse(REFERENCE))
         return report.problems, out.getvalue()
 
     def test_missing_bubblewrap_is_a_warning(self):
@@ -36,6 +37,26 @@ class ToolTest(unittest.TestCase):
         self.assertNotIn("glslc", self.check({"glslc"})[1])
         _, text = self.check({"glslc"}, config.parse('[llama]\nbackend = "vulkan"\n'))
         self.assertIn("warn  build tools missing\n      fix: sudo dnf install glslc", text)
+
+    def test_the_gpu_target_and_its_override(self):
+        with GFX1032:
+            text = self.check(set())[1]
+        self.assertIn(
+            "GPU gfx1032: ROCm builds are made for gfx1030 with HSA_OVERRIDE_GFX_VERSION=10.3.0", text
+        )
+        with mock.patch.multiple(
+            doctor.gpu, gfx_version=lambda: 120001, kernel_targets=lambda tuned: set(), ROCBLAS=Path(".")
+        ):
+            text = self.check(set())[1]
+            self.assertIn("FAIL  GPU gfx1201: Fedora's rocBLAS has no kernels for it", text)
+            self.assertIn("fix: set gpu.build_target and gpu.hsa_override", text)
+            vulkan = config.parse(
+                '[llama]\nbackend = "vulkan"\n[models.m]\nfile = "m.gguf"\nengine = "llama"\n'
+            )
+            text = self.check(set(), vulkan)[1]
+        self.assertIn("ok    GPU target: not needed, llama.cpp is built with Vulkan", text)
+        with mock.patch.multiple(doctor.gpu, gfx_version=lambda: None):
+            self.assertIn("FAIL  the kernel's topology names no GPU target", self.check(set())[1])
 
     def test_missing_curl_is_a_problem(self):
         base, _ = self.check(set())
@@ -54,7 +75,7 @@ class OpenCodeCheckTest(unittest.TestCase):
         patcher = mock.patch.object(paths, "OPENCODE", self.folder)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.cfg = config.parse("")
+        self.cfg = config.parse(REFERENCE)
 
     def check(self):
         report = doctor.Report()
@@ -108,7 +129,7 @@ def report(check, *args):
 
 class ServiceCheckTest(unittest.TestCase):
     def setUp(self):
-        self.cfg = config.parse("")
+        self.cfg = config.parse(REFERENCE)
         self.state = {}
         for patcher in (
             mock.patch.object(doctor.service, "installed", return_value=True),
@@ -188,9 +209,17 @@ class BuildCheckTest(unittest.TestCase):
     def test_a_missing_build_fails_only_for_the_selected_engine(self):
         with mock.patch.object(doctor.builds, "current", return_value=None):
             self.assertEqual(report(doctor.check_build, self.llama, "llama")[0], 1)
-            problems, text = report(doctor.check_build, config.parse(""), "llama")
+            problems, text = report(doctor.check_build, config.parse(REFERENCE), "llama")
         self.assertEqual(problems, 0)
         self.assertIn("warn  llama: no build", text)
+
+    def test_a_build_for_another_gpu_target_needs_a_rebuild(self):
+        (self.build / "build-info.json").write_text(json.dumps(self.record | {"gpu_target": "gfx1032"}))
+        with GFX1032:
+            problems, text = self.run_check(self.llama, "llama")
+        self.assertEqual(problems, 1)
+        self.assertIn("FAIL  llama: build b13712-1 is made for gfx1032, the GPU target is gfx1030", text)
+        self.assertIn("fix: lmhost engine update llama --rebuild", text)
 
     def test_a_working_build_and_one_with_missing_libraries(self):
         self.assertEqual(self.run_check(self.llama, "llama"), (0, "ok    llama: build b13712-1 starts\n"))
@@ -214,7 +243,7 @@ class BuildCheckTest(unittest.TestCase):
         self.assertIn("warn  llama: build b13712-1 uses rocm, the settings ask for vulkan", text)
 
     def test_strata_needs_its_converted_model(self):
-        cfg = config.parse("")
+        cfg = config.parse(REFERENCE)
         problems, text = self.run_check(cfg, "strata")
         self.assertEqual(problems, 1)
         self.assertIn("strata: the model is not converted for this build", text)

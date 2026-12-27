@@ -78,7 +78,7 @@ class ReadTest(unittest.TestCase):
             unittest.mock.patch.object(doctor.config, "model_file", return_value=self.path),
             unittest.mock.patch("sys.stdout"),
         ):
-            doctor.check_model(report, {"model": "a"})
+            doctor.check_model(report, {"model": "a", "models": {"a": {"file": "m"}}})
         self.assertEqual(report.problems, 1)
 
 

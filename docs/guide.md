@@ -1,12 +1,12 @@
 # Guide
 
-This guide covers installing lmhost, managing models and engines, running the service and connecting clients. The [configuration reference](configuration.md) lists every setting, and the [architecture](architecture.md) page describes how the parts work internally.
+This guide covers installing lmhost, adding models, building the engines, running the service and connecting clients. The [configuration reference](configuration.md) lists every setting, and the [architecture](architecture.md) page describes how the parts work internally.
 
 ## Overview
 
-A model is a GGUF file on disk. A preset is an entry in the settings file that describes how to serve one model: the file, the name that clients send, the engine, the context size, and whether the model can turn thinking off. One preset is selected at a time, and the service always serves the selected preset.
+A model is a GGUF file on disk. A preset is an entry in the settings file that describes how to serve one model: the file, the model name that clients send, the engine, the context size, and whether the model can turn thinking off. One preset is selected at a time, and the service always serves the selected preset.
 
-An engine is the inference server that runs the model. lmhost supports two: llama.cpp, which runs any GGUF model, and Strata, which runs one mixture-of-experts model, Qwen4-35B-A3B (the reference model), with most of its experts in RAM. lmhost builds each engine from source. The service uses each engine's current build, and the previous build stays available for rollback.
+An engine is the inference server that runs the model. lmhost supports two: llama.cpp, which runs any GGUF model, and Strata, which runs one mixture-of-experts model, the [reference model](#strata-and-the-reference-model), with most of its experts in RAM. lmhost builds each engine from source, and the service uses each engine's current build.
 
 The service is a set of systemd user units. It keeps the API address open and starts the engine when a request arrives.
 
@@ -17,30 +17,54 @@ client ──► 127.0.0.1:8080 ──► engine (current build) ──► model
 
 ## Installing
 
-lmhost needs Fedora Linux with systemd, an AMD GPU supported by ROCm, Python 3.14 or newer as `/usr/bin/python3`, and curl. The engines are compiled locally, which needs the ROCm build packages. lmhost does not run commands as root: `lmhost doctor` lists missing packages together with the `dnf` command that installs them. Other distributions need changes, because lmhost reads package versions with `rpm` and uses Fedora's ROCm paths.
+### Requirements
 
-The engine builds and their sources take about 3 GB of disk. The RAM a model needs depends on how much of it fits in VRAM; the reference model needs a machine with 32 GB.
+| Requirement | Details |
+|---|---|
+| System | Fedora Linux with systemd |
+| GPU | An AMD GPU supported by ROCm |
+| Software | Python 3.14 or newer as `/usr/bin/python3`, curl, and the ROCm build packages |
+| Disk | About 3 GB for the engine builds and their sources, plus the model files |
+| RAM | Depends on how much of the model fits in VRAM; the reference model needs 32 GB |
+
+lmhost does not run commands as root. `lmhost doctor` lists missing packages together with the `dnf` command that installs them. Other distributions need changes, because lmhost reads package versions with `rpm` and uses Fedora's ROCm paths.
 
 ### First install
 
-```sh
-git clone https://github.com/ztaous/lmhost.git && cd lmhost
-./install.sh
-lmhost doctor
-lmhost model add ~/models/my-model.gguf --id my-model
-lmhost model use my-model
-lmhost engine install llama
-```
+1. Clone the repository and install the tool:
 
-`./install.sh` copies the tool to `~/.local/share/lmhost/app`, writes the `lmhost` command to `~/.local/bin`, and installs and starts the user units. The service runs the installed copy, not the repository. To install a newer version, run `git pull` and `./install.sh` again; `lmhost doctor` reports when the installed copy differs from the repository.
+   ```sh
+   git clone https://github.com/ztaous/lmhost.git && cd lmhost
+   ./install.sh
+   ```
 
-The engine self-test runs the model of a llama.cpp preset, so `lmhost engine install llama` comes after the preset exists. For a GPU outside the RX 6000 series, see [Other AMD GPUs](configuration.md#other-amd-gpus) before installing an engine.
+   `install.sh` copies the tool to `~/.local/share/lmhost/app`, writes the `lmhost` command to `~/.local/bin`, and installs and starts the user units. The service runs the installed copy, not the repository.
 
-### Strata and the reference model
+2. Check the system with `lmhost doctor`, and run the commands it prints for missing packages. It also reports that no preset exists yet, which step 3 fixes.
 
-A new settings file contains the preset `qwen4` for the reference model. The preset expects the file `~/models/Qwen/Qwen4/Qwen4-35B-A3B-Q4_K_M.gguf`. With the file in place, `lmhost engine install strata` builds Strata, converts the model into the layout Strata reads, and runs the self-test.
+   `lmhost doctor` shows the GPU target that the engines are built for. If it reports that Fedora's rocBLAS has no kernels for the GPU, set the [GPU target](configuration.md#gpu-target) by hand before step 4.
 
-The converted model takes about 22 GB in `~/models/lmhost/strata/`, and the conversion starts only with at least 25 GiB free. A Strata update converts the model again only when Strata's conversion scripts change.
+3. Add a model:
+
+   ```sh
+   lmhost model add ~/models/my-model.gguf --id my-model
+   ```
+
+   The first preset in the settings is selected.
+
+4. Build llama.cpp:
+
+   ```sh
+   lmhost engine install llama
+   ```
+
+   The build takes several minutes. The [self-test](#self-test) then runs the model, and the build becomes current if the test passes.
+
+5. Send a first request, as shown in [Clients](#clients). The first request waits while the model loads.
+
+### Updating lmhost
+
+To install a newer version of lmhost, run `git pull` and `./install.sh` again in the repository. `lmhost doctor` reports when the installed copy differs from the repository.
 
 ### Uninstalling
 
@@ -48,9 +72,9 @@ The converted model takes about 22 GB in `~/models/lmhost/strata/`, and the conv
 
 ## Models
 
-`lmhost model add <file>` reads the GGUF file and writes a preset for it. The preset id comes from the model name stored in the file, and `--id` sets another. If the chat template can turn thinking off, the preset records it, and clients get a second model name with thinking off ([OpenCode](#opencode)).
+`lmhost model add <file>` reads the GGUF file and writes a preset for it. The preset id comes from the name stored in the file, and `--id` sets another. The model name that clients send is the preset id, unless the preset sets `name`. If the chat template can turn thinking off, the preset records it, and the [OpenCode](#opencode) entry adds a second model with thinking off.
 
-A new preset uses llama.cpp with the model's trained context length, up to 32,768 tokens. The reference model gets Strata and 131,072 tokens instead, and `--engine llama` puts it on llama.cpp.
+A new preset uses llama.cpp with the model's trained context length, up to 32,768 tokens. The reference model gets Strata and 131,072 tokens instead ([Strata and the reference model](#strata-and-the-reference-model)).
 
 `lmhost model use <id>` selects a preset. If the selection changes, a loaded model is unloaded, and the next request loads the new one. The command reports when the preset's engine has no build yet, or when the reference model is not yet converted for Strata.
 
@@ -58,17 +82,34 @@ A new preset uses llama.cpp with the model's trained context length, up to 32,76
 
 ## Engines
 
-llama.cpp runs a model that fits in VRAM entirely on the GPU, and keeps part of a larger model in RAM. Strata keeps most experts of the reference model in RAM, with the other weights and a cache of the most-used experts on the GPU ([Strata and llama.cpp](benchmarks.md#3-strata-and-llamacpp)).
+llama.cpp runs a model that fits in VRAM entirely on the GPU, and keeps part of a larger model in RAM. Strata keeps most experts of the reference model in RAM, with the other weights and a cache of the most-used experts on the GPU ([Strata and llama.cpp](benchmarks.md#strata-and-llamacpp)).
 
-`lmhost engine install <engine>` builds the version lmhost was tested with, or the release given with `--version`, and runs the self-test: a chat request, a tool call and a speed measurement with the model of a preset that uses the engine. The test takes about two minutes, and the API is unavailable meanwhile. If the test passes, the build becomes current.
+`lmhost engine install <engine>` builds the version lmhost was tested with, or the release given with `--version`. After the self-test passes, the build becomes current.
 
-`lmhost engine update` builds the newest release of each installed engine and tests it against the current build in the same run. The new build becomes current if its chat and tool call are correct and both its generation and prompt speeds reach at least 90 % of the current build's. Otherwise the current build stays, and the command prints the reason. After a change of `llama.backend`, the new build needs only a correct chat and tool call, since builds of different backends are not compared for speed.
+### Self-test
+
+The self-test sends a chat request, a tool call and a speed measurement to the build, with the model of a preset that uses the engine: the selected preset if it uses the engine, otherwise the first one that does. The test passes when the chat answer and the tool call are correct, so the model must support tool calls. It takes about two minutes, and the API is unavailable meanwhile. `lmhost engine test` runs it on the current build, and `lmhost engine list` shows all builds with their results.
+
+### Updates
+
+`lmhost engine update` builds the newest release of each installed engine and tests it against the current build in the same run. The new build becomes current when both conditions hold:
+
+1. Its chat request and tool call are correct.
+2. Its generation and prompt speeds both reach at least 90 % of the current build's.
+
+Otherwise the current build stays, and the command prints the reason. The speed comparison is skipped when the current build fails its own test, or when it uses another GPU backend than `llama.backend`.
 
 `lmhost engine update --check` lists newer releases without building them. With the default `updates.check = "weekly"`, a timer runs this check once a week and shows a desktop notice when new releases exist.
 
-After a ROCm update, `lmhost doctor` reports builds that were made with other ROCm packages, and `lmhost engine update <engine> --rebuild` builds the current version again.
+`lmhost engine rollback <engine>` makes the previous build current again, without a test.
 
-`lmhost engine rollback <engine>` makes the previous build current again, without a test. `lmhost engine test` runs the self-test on the current build, and `lmhost engine list` shows all builds with their test results.
+### Rebuilds
+
+`lmhost engine update <engine> --rebuild` builds the current version again. `lmhost doctor` reports the two cases that need it:
+
+- A ROCm update, for builds made with the old ROCm packages
+- A change of `llama.backend`
+- A change of the GPU target, for builds made for another target
 
 ## Service
 
@@ -76,7 +117,7 @@ The API address is a systemd socket that stays open for the login session. The f
 
 After 15 minutes without a request, the engine stops and frees its VRAM and RAM. `lmhost stop` does the same immediately, and `lmhost start` loads the model without waiting for a request.
 
-`lmhost status` shows the state of the service, the selected preset, the engine builds, and the VRAM and RAM in use:
+`lmhost status` shows the state of the service, the selected preset as id and model name, the engine builds, and the VRAM and RAM in use. Its first rows:
 
 ```
 service    idle: the next request starts it
@@ -94,14 +135,14 @@ While the engine runs, a `memory` row adds the RAM that the service uses and its
 
 ## Clients
 
-The service implements the OpenAI chat completions API at `http://127.0.0.1:8080/v1`. Requests name the model with the preset's model name:
+The service implements the OpenAI chat completions API at `http://127.0.0.1:8080/v1`. It listens only on the local machine; `service.listen` sets another address. Requests name the model with the preset's model name, shown in the NAME column of `lmhost model list`:
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model": "my-model", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-Only the selected preset answers requests. To serve another preset, select it with `lmhost model use` first.
+Only the selected preset answers requests. To serve another preset, select it with `lmhost model use` first. A model that can turn thinking off does so when the request contains `"chat_template_kwargs": {"enable_thinking": false}`.
 
 ### OpenCode
 
@@ -120,31 +161,55 @@ lmhost opencode remove      # remove it
 opencode service restart    # make OpenCode read its config again
 ```
 
-OpenCode merges `~/.config/opencode/opencode.jsonc` and `~/.config/opencode/opencode.json`. `install` writes to the file that already holds the entry, otherwise to the only regular file of the two, and creates `opencode.json` when neither exists. It stops when both are regular files without the entry.
+OpenCode merges `~/.config/opencode/opencode.jsonc` and `~/.config/opencode/opencode.json`. `lmhost opencode install` chooses the file as follows:
 
-lmhost does not change a file that is a link, or any file in a folder that is a link; `lmhost opencode` prints the entry to add by hand. The [OpenCode entry](architecture.md#opencode-entry) section describes how the file is edited.
+| Config files | File written |
+|---|---|
+| One of them holds `providers.lmhost` | That file |
+| Only one is a regular file | That file |
+| Neither exists | A new `opencode.json` |
+| Both are regular files without the entry | None: the command stops with an error |
+| The file, or a folder above it, is a link | None: the command stops, and `lmhost opencode` prints the entry to add by hand |
+
+The [OpenCode entry](architecture.md#opencode-entry) section describes how the file is edited.
 
 After `install`, the commands that change presets (`model add`, `model remove`, `config edit`) update the entry and print a reminder to restart OpenCode. `lmhost doctor` reports a missing entry, or one that differs from the settings.
+
+## Strata and the reference model
+
+Strata runs one model, Qwen4-35B-A3B Q4_K_M, and needs a machine with 32 GB of RAM. Setting it up takes three steps:
+
+1. Download the model file to any folder.
+2. Run `lmhost model add <file>`. lmhost recognizes the model and writes a preset for Strata with 131,072 tokens of context; `--engine llama` puts it on llama.cpp instead.
+3. Run `lmhost engine install strata`. It builds Strata, converts the model into the layout Strata reads, and runs the self-test.
+4. If another preset is selected, run `lmhost model use <id>` with the new preset's id.
+
+The converted model takes about 22 GB in `~/models/lmhost/strata/`, and the conversion starts only with at least 25 GiB free. A Strata update converts the model again only when Strata's conversion scripts change.
+
+To convert the model again by hand, delete its folder in `~/models/lmhost/strata/` and run `lmhost engine install strata --version <current version>`.
 
 ## Resource use
 
 An unloaded model uses no VRAM and no RAM. A loaded model fills most of the VRAM, and `lmhost stop` frees it for other programs. A model that fits on the GPU needs little RAM. Strata reads the reference model's experts from the page cache, the file data that Linux keeps in free RAM, and needs about 21 GiB of it for full speed.
 
-When other programs take that RAM, Strata reads its experts from disk again and slows down, and requests still complete. The `model RAM` row of `lmhost status` shows how much of the model's data is in RAM. The [measurements](benchmarks.md#8-a-dense-model-in-vram) compare both cases.
+When other programs take that RAM, Strata reads its experts from disk again and slows down, and requests still complete ([measurements](benchmarks.md#strata-and-llamacpp)). The `model RAM` row of `lmhost status` shows how much of the model's data is in RAM.
 
-With swap on zram only, `lmhost doctor` recommends `vm.swappiness = 100`. Linux then compresses idle program memory into zram as readily as it drops file data ([resource use](benchmarks.md#9-resource-use)).
+With swap on zram only, `lmhost doctor` recommends `vm.swappiness = 100`. Linux then compresses idle program memory into zram as readily as it drops file data ([resource use](benchmarks.md#resource-use)).
 
-Programs that keep every CPU thread busy slow the engine down: next to 12 busy processes, the reference model generated about 17 tok/s, against about 38 tok/s on an idle machine.
+Programs that keep every CPU thread busy slow the engine down, to less than half of its idle speed for the reference model ([measurements](benchmarks.md#resource-use)).
 
 ## Troubleshooting
 
-`lmhost doctor` checks the service units, the engine builds, the model files, the system packages, the GPU, free disk space, the swap settings, the settings file, the installed copy and the OpenCode entry. Each problem comes with a command that fixes it.
+`lmhost doctor` checks the service units, the engine builds, the model files, the system packages, the GPU, free disk space, the swap settings, the settings file, the installed copy and the OpenCode entry. Each problem comes with a command that fixes it. The table lists the other common problems.
 
-If the engine fails to start, the request fails within about 10 seconds, and the next request starts the engine again. `lmhost logs` and `lmhost logs --engine` show the reason, and `lmhost engine test` checks whether the current build still answers correctly.
-
-With some models, the ROCm build of llama.cpp can stop with `Memory access fault by GPU` during a request ([measurements](benchmarks.md#1-vulkan-and-rocm-model-in-vram)); the next request starts it again. A Vulkan build does not have this fault and runs at about 75 % of the ROCm speed: set `llama.backend = "vulkan"` and run `lmhost engine update llama --rebuild`.
-
-To convert the reference model again, delete its folder in `~/models/lmhost/strata/` and run `lmhost engine install strata --version <current version>`.
+| Symptom | Cause | Fix |
+|---|---|---|
+| `lmhost engine install` reports the build as held back, with `tool call wrong` or `chat wrong` | The test model does not support tool calls, or does not answer in a few tokens | Select a preset whose model supports tool calls with `lmhost model use`, then run the install again |
+| A request fails within about 10 seconds | The engine did not start | `lmhost logs` shows the reason, and `lmhost logs --engine` Strata's own log; `lmhost engine test` checks the current build |
+| llama.cpp stops with `Memory access fault by GPU` during a request; the next request starts it again | A fault of llama.cpp's ROCm build with some models ([measurements](benchmarks.md#vulkan-and-rocm-model-in-vram)) | Set `llama.backend = "vulkan"` and run `lmhost engine update llama --rebuild`; Vulkan is slower |
+| Generation slows down while other programs run | The model's data no longer fits in the page cache | `lmhost status` shows the share in RAM; [Resource use](#resource-use) explains the effect |
+| `lmhost doctor` reports builds made with other ROCm packages | A ROCm update | `lmhost engine update <engine> --rebuild` |
+| `lmhost doctor` reports that Fedora's rocBLAS has no kernels for the GPU | No rocBLAS kernels match the GPU's target or its family | Set the [GPU target](configuration.md#gpu-target) by hand |
 
 ## Command reference
 
@@ -155,7 +220,7 @@ To convert the reference model again, delete its folder in `~/models/lmhost/stra
 | `lmhost stop` | Unload the model and free the GPU |
 | `lmhost logs [-f] [-n LINES] [--engine]` | Show the service log, or Strata's own log |
 | `lmhost model [list]` | List the presets; `*` marks the selected one |
-| `lmhost model add <file> [--id ID] [--engine strata\|llama]` | Write a preset from a GGUF model file |
+| `lmhost model add <file> [--id ID] [--engine strata\|llama]` | Write a preset from a GGUF model file; the first preset is selected |
 | `lmhost model use <id>` | Select a preset |
 | `lmhost model remove <id>` | Delete a preset; the model file stays |
 | `lmhost engine [list]` | List the builds and their self-test results |

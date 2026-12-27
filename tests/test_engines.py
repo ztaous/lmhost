@@ -6,13 +6,15 @@ from pathlib import Path
 from unittest import mock
 
 from lmhost import config, engines, paths
+from reference import GFX1032, REFERENCE
 
 MODEL = str(Path.home() / "models/Qwen/Qwen4/Qwen4-35B-A3B-Q4_K_M.gguf")
-DEFAULTS = config.parse("")
+DEFAULTS = config.parse(REFERENCE)
 QWEN4 = config.selected(DEFAULTS)
 QWEN4_ON_LLAMA = config.model_for(DEFAULTS, "llama")
 
 
+@GFX1032
 class EngineArgsTest(unittest.TestCase):
     def test_llama_defaults_match_the_measured_placement(self):
         argv = engines.llama_argv(DEFAULTS, QWEN4_ON_LLAMA, Path("/b"), 8081)
@@ -34,8 +36,6 @@ class EngineArgsTest(unittest.TestCase):
                 "2048",
                 "-fa",
                 "on",
-                "-t",
-                "6",
                 "-c",
                 "32768",
                 "-np",
@@ -110,6 +110,7 @@ class EngineArgsTest(unittest.TestCase):
         self.assertEqual(conf["env"], {})
 
 
+@GFX1032
 class LaunchTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -186,6 +187,21 @@ class LaunchTest(unittest.TestCase):
         path, argv, env = execve.call_args.args
         self.assertEqual((path, argv), ("/b/bin/llama-server", ["/b/bin/llama-server", "-m", "x"]))
         self.assertEqual(env["HSA_OVERRIDE_GFX_VERSION"], "10.3.0")
+
+    def test_vulkan_builds_run_without_the_hsa_override(self):
+        build = self.dir / "build"
+        build.mkdir()
+        cfg = config.parse(REFERENCE)
+        self.assertEqual(engines.gpu_env(cfg, build), {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"})
+        (build / "build-info.json").write_text(json.dumps({"backend": "vulkan"}))
+        self.assertEqual(engines.gpu_env(cfg, build), {})
+        self.assertEqual(engines.gpu_env(config.parse('[gpu]\nhsa_override = ""\n'), self.dir), {})
+
+    def test_a_build_runs_with_the_override_of_its_own_target(self):
+        build = self.dir / "build"
+        build.mkdir()
+        (build / "build-info.json").write_text(json.dumps({"gpu_target": "gfx1032"}))
+        self.assertEqual(engines.gpu_env(config.parse(REFERENCE), build), {})
 
     def test_strata_page_cache_files_are_the_converted_files(self):
         cfg = config.parse(f'[models.a]\nfile = "{self.model}"\nengine = "strata"\n')

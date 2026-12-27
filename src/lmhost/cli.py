@@ -56,7 +56,7 @@ def apply(old, new):
     units_changed = any(name in stale for name in (service.SOCKET, service.PROXY, service.ENGINE))
     engine_changed = (
         old is None
-        or config.selected(old) != config.selected(new)
+        or config.preset(old, old["model"]) != config.preset(new, new["model"])
         or any(old[k] != new[k] for k in ENGINE_TABLES)
     )
     opencode_hint(old, new)
@@ -123,6 +123,9 @@ def save_settings(text):
 
 def list_models(_args):
     cfg = config.load()
+    if not cfg["models"]:
+        print(config.NO_PRESET)
+        return 0
     rows = [("", "ID", "NAME", "ENGINE", "CONTEXT", "FILE")]
     for model_id in cfg["models"]:
         entry = config.preset(cfg, model_id)
@@ -196,13 +199,9 @@ def add_model(args):
     engine = args.engine or ("strata" if strata_model else "llama")
     if engine == "strata" and not strata_model:
         raise LlmError("Strata runs only Qwen4-35B-A3B Q4_K_M: use --engine llama")
-    builtin, default, trained = (
-        config.BUILTIN[config.QWEN4],
-        config.PRESET["context"],
-        gguf.context_length(meta),
-    )
+    default, trained = config.PRESET["context"], gguf.context_length(meta)
     if engine == "strata":
-        context = builtin["context"]
+        context = engines.REFERENCE_CONTEXT
     elif trained and trained >= config.MINIMUM[("model", "context")]:
         context = min(default, trained)
     else:
@@ -212,13 +211,13 @@ def add_model(args):
         "engine": engine,
         "context": context,
         "thinking": gguf.has_thinking(meta),
-        "cpu_moe_layers": builtin["cpu_moe_layers"] if strata_model else "auto",
+        "cpu_moe_layers": engines.REFERENCE_CPU_MOE_LAYERS if strata_model else "auto",
     }
     new = save_settings(config.add_preset(text, model_id, entry))
-    print(
-        f"{config.preset_table(model_id, entry)}\n"
-        f"added to {paths.short(paths.CONFIG)}; lmhost model use {model_id} selects it"
+    chosen = (
+        "it is the selected preset" if new["model"] == model_id else f"lmhost model use {model_id} selects it"
     )
+    print(f"{config.preset_table(model_id, entry)}\nadded to {paths.short(paths.CONFIG)}; {chosen}")
     opencode_hint(old, new)
     return 0
 
@@ -293,11 +292,11 @@ def memory_rows(cfg, model):
 
 def status(_args):
     cfg = config.load()
-    chosen = config.selected(cfg)
-    rows = [
-        ("service", state()),
-        ("model", f"{chosen['id']}: {chosen['name']} on {chosen['engine']}, {chosen['context']} tokens"),
-    ]
+    chosen = config.preset(cfg, cfg["model"])
+    model = "none: lmhost model add <file> adds a preset"
+    if chosen:
+        model = f"{chosen['id']}: {chosen['name']} on {chosen['engine']}, {chosen['context']} tokens"
+    rows = [("service", state()), ("model", model)]
     for engine in builds.KNOWN_GOOD:
         build = builds.current(engine)
         text = f"{build.name}, commit {builds.info(build)['commit'][:10]}" if build else "no build"
@@ -309,7 +308,7 @@ def status(_args):
     if dev:
         used, total = gpu.vram_mib(dev)
         rows.append(("VRAM", f"{used} of {total} MiB in use"))
-    rows += memory_rows(cfg, chosen)
+    rows += memory_rows(cfg, chosen) if chosen else []
     info = install_info()
     tool = paths.short(paths.BIN) + (
         f", from {paths.short(info['repo'])} at {info['commit']}" if info else ""
@@ -404,7 +403,8 @@ def rollback_engine(args):
     model = config.model_for(cfg, "strata")
     if args.engine == "strata" and model and not strata.ready(strata.data_dir(model, builds.info(old))):
         print(f"the model is not converted for this build: {strata.convert_command(old)}")
-    if args.engine == config.selected(cfg)["engine"]:
+    chosen = config.preset(cfg, cfg["model"])
+    if chosen and args.engine == chosen["engine"]:
         unload("the model is unloaded; the next request loads it on this build")
     return 0
 
@@ -435,7 +435,10 @@ def list_engines(_args):
 
 
 def show_opencode(_args):
-    print(opencode.provider_text(config.load()), end="")
+    cfg = config.load()
+    print(opencode.provider_text(cfg), end="")
+    if not cfg["models"]:
+        print(f"the entry lists no models: {config.NO_PRESET}", file=sys.stderr)
     try:
         file = opencode.config_file()
         if opencode.managed():
@@ -463,6 +466,8 @@ def install_opencode(_args):
         print(f"updated {opencode.NAME} in {paths.short(file)}; {opencode.RESTART}")
     else:
         print(f"added {opencode.NAME} to {paths.short(file)}; {opencode.RESTART}")
+    if not cfg["models"]:
+        print(f"the entry lists no models: {config.NO_PRESET}")
     return 0
 
 

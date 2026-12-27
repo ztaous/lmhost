@@ -11,14 +11,13 @@ from . import paths
 
 ENGINES = ("strata", "llama")
 BACKENDS = ("rocm", "vulkan")
-QWEN4 = "qwen4"
 
 DEFAULTS = {
-    "model": QWEN4,
+    "model": "",
     "service": {"listen": "127.0.0.1:8080", "idle_stop": "15min"},
     "strata": {"kv": "int8", "cache_mib": 2048, "extra_args": []},
-    "llama": {"backend": "rocm", "ubatch": 2048, "threads": 6, "cache_ram_mib": 2048, "extra_args": []},
-    "gpu": {"build_target": "gfx1030", "hsa_override": "10.3.0"},
+    "llama": {"backend": "rocm", "ubatch": 2048, "threads": "auto", "cache_ram_mib": 2048, "extra_args": []},
+    "gpu": {"build_target": "auto", "hsa_override": "auto"},
     "updates": {"check": "weekly", "keep_builds": 2, "pin_llama": "", "pin_strata": ""},
     "models": {},
 }
@@ -31,16 +30,6 @@ PRESET = {
     "thinking": False,
     "cpu_moe_layers": "auto",
 }
-BUILTIN = {
-    QWEN4: {
-        "file": "~/models/Qwen/Qwen4/Qwen4-35B-A3B-Q4_K_M.gguf",
-        "name": "qwen4-35b-a3b",
-        "engine": "strata",
-        "context": 131072,
-        "thinking": True,
-        "cpu_moe_layers": 36,
-    }
-}
 PRESET_NOTES = {
     "file": "GGUF model file",
     "name": "the model name clients send; default: the id",
@@ -51,7 +40,7 @@ PRESET_NOTES = {
 }
 
 NOTES = {
-    "model": "the selected [models.<id>] preset",
+    "model": "the selected [models.<id>] preset; default: the first preset",
     ("service", "listen"): "address the clients use; the engine uses the next port",
     ("service", "idle_stop"): "unload the model after this long without a request",
     ("strata", "kv"): "int8 | fp16: KV cache format; int8 takes half the memory",
@@ -59,11 +48,17 @@ NOTES = {
     ("strata", "extra_args"): "more arguments for the Strata engine",
     ("llama", "backend"): "rocm | vulkan: the GPU backend of new builds; a change needs a rebuild",
     ("llama", "ubatch"): "prompt batch size",
-    ("llama", "threads"): "CPU threads",
+    ("llama", "threads"): 'CPU threads; "auto": llama.cpp uses the physical cores',
     ("llama", "cache_ram_mib"): "prompt cache in RAM",
     ("llama", "extra_args"): "more arguments for llama-server",
-    ("gpu", "build_target"): "Fedora's rocBLAS has no gfx1032 kernels",
-    ("gpu", "hsa_override"): "HSA_OVERRIDE_GFX_VERSION for the engines",
+    (
+        "gpu",
+        "build_target",
+    ): 'GPU target of the ROCm builds; "auto": chosen from the GPU and the rocBLAS kernels',
+    (
+        "gpu",
+        "hsa_override",
+    ): 'HSA_OVERRIDE_GFX_VERSION for the ROCm builds; "auto": derived from each build\'s target',
     ("updates", "check"): "weekly | off: a weekly desktop notice about new releases; never installs",
     (
         "updates",
@@ -80,6 +75,7 @@ MINIMUM = {
     ("updates", "keep_builds"): 2,
 }
 TIME_SPAN = re.compile(r"^[1-9]\d*(s|sec|m|min|h|d)?(\d+(s|sec|m|min|h|d))*$")
+NO_PRESET = "no model preset: lmhost model add <file> adds one"
 
 
 class ConfigError(Exception):
@@ -166,11 +162,9 @@ def parse(text, path=None):
         else:
             _check(text, path, None, key, value, default)
             merged[key] = value
-    if not merged["models"]:
-        merged["models"] = copy.deepcopy(BUILTIN)
-    elif "model" not in data:
+    if not merged["model"] and merged["models"]:
         merged["model"] = next(iter(merged["models"]))
-    if merged["model"] not in merged["models"]:
+    if merged["model"] and merged["model"] not in merged["models"]:
         raise ConfigError(
             f"model = {merged['model']!r} names no [models.{merged['model']}] preset",
             line_of(text, None, "model"),
@@ -206,17 +200,20 @@ def preset(cfg, model_id):
 
 def selected(cfg):
     """The selected preset: the model the service loads and the engine that runs it."""
-    return preset(cfg, cfg["model"])
+    chosen = preset(cfg, cfg["model"])
+    if chosen is None:
+        raise RuntimeError(NO_PRESET)
+    return chosen
 
 
 def model_for(cfg, engine):
     """The preset an engine runs outside the service, as in its self-test: the selected preset if it uses
     the engine, else the first preset that does. llama.cpp falls back to the selected model."""
-    chosen = selected(cfg)
-    if chosen["engine"] == engine:
+    chosen = preset(cfg, cfg["model"])
+    if chosen and chosen["engine"] == engine:
         return chosen
     found = next((preset(cfg, i) for i in cfg["models"] if preset(cfg, i)["engine"] == engine), None)
-    if found or engine == "strata":
+    if found or engine == "strata" or chosen is None:
         return found
     return {**chosen, "engine": "llama", "context": min(chosen["context"], PRESET["context"])}
 
@@ -225,7 +222,7 @@ def _check(text, path, table, key, value, default):
     name = f"{table}.{key}" if table else key
     if default is None:
         raise ConfigError(f"unknown setting: {name}", line_of(text, table, key), path)
-    if key == "cpu_moe_layers" and table and table.startswith("models."):
+    if (key == "cpu_moe_layers" and table and table.startswith("models.")) or name == "llama.threads":
         if value != "auto" and (isinstance(value, bool) or not isinstance(value, int)):
             raise ConfigError(f'{name} must be "auto" or an integer', line_of(text, table, key), path)
     elif not _same_type(value, default):
@@ -257,7 +254,7 @@ def render(cfg, commented=False):
 
     for key, value in cfg.items():
         if not isinstance(value, dict):
-            add(None, key, value, NOTES.get(key), prefix="")
+            add(None, key, value, NOTES.get(key), prefix="" if value else lead)
     for key, value in cfg.items():
         if isinstance(value, dict) and key != "models":
             lines += ["", f"[{key}]"]
@@ -276,7 +273,7 @@ def starting_file():
         "# Remove the leading '# ' from a setting to change it.\n"
         "# `lmhost config show` prints the values in use.\n"
         "# Each [models.<id>] table is a preset; `lmhost model add <file>` writes one.\n\n"
-        + render({**DEFAULTS, "models": BUILTIN}, commented=True)
+        + render(DEFAULTS, commented=True)
     )
 
 
@@ -312,11 +309,8 @@ def preset_table(model_id, entry):
 
 
 def add_preset(text, model_id, entry):
-    """The file text with a preset added; a file without presets keeps the built-in one."""
-    tables = [] if tomllib.loads(text).get("models") else list(BUILTIN.items())
-    for table in [*tables, (model_id, entry)]:
-        text += ("" if text.endswith("\n") or not text else "\n") + "\n" + preset_table(*table)
-    return text
+    """The file text with a preset added."""
+    return text + ("" if text.endswith("\n") or not text else "\n") + "\n" + preset_table(model_id, entry)
 
 
 def remove_table(text, table):

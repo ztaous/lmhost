@@ -19,17 +19,29 @@ lmhost serves local GGUF models through an OpenAI-compatible API on Linux machin
 
 `lmhost doctor` lists missing packages with the command that installs them. The [guide](docs/guide.md#installing) covers the details and other distributions.
 
-## Install
+## Quick start
 
 ```sh
+git clone https://github.com/ztaous/lmhost.git && cd lmhost
 ./install.sh
 lmhost doctor
 lmhost model add ~/models/my-model.gguf --id my-model
-lmhost model use my-model
 lmhost engine install llama
 ```
 
-`install.sh` installs the `lmhost` command and the user service, and `doctor` reports missing packages. The last three commands add a model, select it, and build llama.cpp, which is self-tested with that model. The engines are built for RX 6000 series GPUs by default; other GPUs need the [GPU settings](docs/configuration.md#other-amd-gpus) first. The [guide](docs/guide.md#strata-and-the-reference-model) covers Strata and the reference model.
+1. `install.sh` installs the `lmhost` command and the user service.
+2. `lmhost doctor` checks the system and prints the command that installs each missing package. Run those commands before step 4. It also shows the GPU target that the engines are built for.
+3. `lmhost model add` writes a preset for the model file. The first preset is selected.
+4. `lmhost engine install llama` builds llama.cpp, which takes several minutes, and tests it with the model.
+
+The service then answers on `http://127.0.0.1:8080/v1`:
+
+```sh
+curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "my-model", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+The first request loads the model, and the reply arrives as a chat completion in JSON. The [guide](docs/guide.md) covers each step in detail. Its section [Strata and the reference model](docs/guide.md#strata-and-the-reference-model) covers the second engine.
 
 ## Usage
 
@@ -42,7 +54,7 @@ lmhost engine update        # build, test and switch to the newest engine releas
 lmhost opencode install     # add the provider entry to the OpenCode config
 ```
 
-Clients send requests to `http://127.0.0.1:8080/v1` with the preset's model name. The [guide](docs/guide.md) describes every command.
+The [guide](docs/guide.md) describes every command.
 
 ## Reference setup
 

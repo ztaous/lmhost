@@ -3,6 +3,7 @@ import unittest
 
 from lmhost import config
 from lmhost.config import ConfigError
+from reference import REFERENCE
 
 
 class ParseTest(unittest.TestCase):
@@ -11,11 +12,13 @@ class ParseTest(unittest.TestCase):
             config.parse(text)
         return caught.exception
 
-    def test_empty_file_gives_defaults_and_the_builtin_preset(self):
+    def test_empty_file_gives_defaults_and_no_preset(self):
         cfg = config.parse("")
-        self.assertEqual(cfg, {**config.DEFAULTS, "models": config.BUILTIN})
-        self.assertEqual(config.selected(cfg)["engine"], "strata")
-        self.assertEqual(config.context(cfg), 131072)
+        self.assertEqual(cfg, config.DEFAULTS)
+        self.assertIsNone(config.model_for(cfg, "llama"))
+        with self.assertRaisesRegex(RuntimeError, "no model preset"):
+            config.selected(cfg)
+        self.assertEqual(self.error('model = "a"\n').message, "model = 'a' names no [models.a] preset")
 
     def test_values_override_defaults(self):
         cfg = config.parse('[llama]\nthreads = 4\nextra_args = ["--mlock"]\n')
@@ -35,7 +38,7 @@ class ParseTest(unittest.TestCase):
         e = self.error('[models.a]\nfile = "a"\nengine = "llama"\ncontext = "32k"\n')
         self.assertEqual((e.message, e.line), ("models.a.context must be an integer", 4))
         self.assertIn("list of strings", self.error("[strata]\nextra_args = [1]\n").message)
-        self.assertIn("must be an integer", self.error("[llama]\nthreads = true\n").message)
+        self.assertIn('must be "auto" or an integer', self.error("[llama]\nthreads = true\n").message)
         self.assertEqual(
             self.error('[llama]\nbackend = "cuda"\n').message, "llama.backend must be rocm or vulkan"
         )
@@ -165,7 +168,7 @@ class PresetTest(unittest.TestCase):
         self.assertEqual(config.model_for(cfg, "strata")["id"], "qwen4")
         cfg = config.parse(PRESETS.replace('"small"', '"qwen4"', 1))
         self.assertEqual(config.model_for(cfg, "llama")["id"], "small")
-        only_strata = config.parse("")
+        only_strata = config.parse(REFERENCE)
         llama = config.model_for(only_strata, "llama")
         self.assertEqual((llama["id"], llama["engine"], llama["context"]), ("qwen4", "llama", 32768))
         self.assertIsNone(

@@ -4,7 +4,7 @@ All settings live in `~/.config/lmhost/config.toml`; `lmhost config path` prints
 
 ## Editing
 
-`lmhost config edit` opens the file in the editor. A new file lists the built-in preset, and every other setting with its default as a comment; removing the `# ` activates a setting.
+`lmhost config edit` opens the file in the editor. A new file lists every setting with its default as a comment; removing the `# ` activates a setting.
 
 When the editor closes, lmhost checks the file. If it is not valid, lmhost prints the error; Enter opens the editor again, and Ctrl-C discards the changes. A valid file takes effect as follows:
 
@@ -16,7 +16,7 @@ When the editor closes, lmhost checks the file. If it is not valid, lmhost print
 
 | Setting | Default | Description |
 |---|---|---|
-| `model` | `"qwen4"` | The selected [preset](#model-presets). Without it, the first preset. |
+| `model` | `""` | The selected [preset](#model-presets). Without it, the first preset. |
 
 ### `[service]`
 
@@ -29,7 +29,7 @@ When the editor closes, lmhost checks the file. If it is not valid, lmhost print
 
 | Setting | Default | Description |
 |---|---|---|
-| `kv` | `"int8"` | KV cache format, `int8` or `fp16`. int8 takes half the memory ([context test](benchmarks.md#5-context-size)). |
+| `kv` | `"int8"` | KV cache format, `int8` or `fp16`. int8 takes half the memory ([context test](benchmarks.md#context-size)). |
 | `cache_mib` | `2048` | RAM for Strata's conversation cache, which keeps earlier conversations |
 | `extra_args` | `[]` | Extra arguments for the Strata engine |
 
@@ -39,7 +39,7 @@ When the editor closes, lmhost checks the file. If it is not valid, lmhost print
 |---|---|---|
 | `backend` | `"rocm"` | GPU backend for new llama.cpp builds: `rocm` or `vulkan`. After a change, `lmhost engine update llama --rebuild` builds it; `lmhost doctor` reports a build of the other backend. |
 | `ubatch` | `2048` | Prompt batch size, at least 1 |
-| `threads` | `6` | CPU threads, at least 1 |
+| `threads` | `"auto"` | CPU threads, at least 1. `"auto"` lets llama.cpp use the physical cores. |
 | `cache_ram_mib` | `2048` | RAM for llama.cpp's prompt cache (`--cache-ram`) |
 | `extra_args` | `[]` | Extra arguments for `llama-server` |
 
@@ -47,8 +47,8 @@ When the editor closes, lmhost checks the file. If it is not valid, lmhost print
 
 | Setting | Default | Description |
 |---|---|---|
-| `build_target` | `"gfx1030"` | GPU architecture the engines are built for |
-| `hsa_override` | `"10.3.0"` | Value of `HSA_OVERRIDE_GFX_VERSION` for the engines. An empty string sets nothing. |
+| `build_target` | `"auto"` | GPU target that new ROCm builds are made for ([GPU target](#gpu-target)) |
+| `hsa_override` | `"auto"` | Value of `HSA_OVERRIDE_GFX_VERSION` for the ROCm builds; an empty string sets nothing ([GPU target](#gpu-target)) |
 
 ### `[updates]`
 
@@ -61,7 +61,7 @@ When the editor closes, lmhost checks the file. If it is not valid, lmhost print
 
 ## Model presets
 
-Each preset is a `[models.<id>]` table, and `model = "<id>"` selects one. A file without presets uses the built-in preset `qwen4`. `lmhost model add` writes presets, and the [guide](guide.md#models) describes the model commands.
+Each preset is a `[models.<id>]` table, and `model = "<id>"` selects one. `lmhost model add` writes presets, and the [guide](guide.md#models) describes the model commands.
 
 ```toml
 model = "my-model"
@@ -93,10 +93,20 @@ cpu_moe_layers = "auto"
 
 ## Layer placement on llama.cpp
 
-With `cpu_moe_layers = "auto"`, llama.cpp places a model to fit the VRAM: all of a model that fits goes on the GPU, and part of a larger model stays in RAM. A number keeps the experts of that many layers in RAM. Fewer layers in RAM generate faster but need more VRAM, and a measured value can be faster than `"auto"`. For Qwen4-35B-A3B on an 8 GB GPU, 36 layers was the fastest setting that leaves room for 32,768 tokens of context ([expert placement](benchmarks.md#2-expert-placement-on-llamacpp)); `lmhost model add --engine llama` uses it for that model.
+With `cpu_moe_layers = "auto"`, llama.cpp places a model to fit the VRAM: all of a model that fits goes on the GPU, and part of a larger model stays in RAM. A number keeps the experts of that many layers in RAM. Fewer layers in RAM generate faster but need more VRAM, and a measured value can be faster than `"auto"`. For Qwen4-35B-A3B on an 8 GB GPU, 36 layers was the fastest setting that leaves room for 32,768 tokens of context ([expert placement](benchmarks.md#expert-placement-on-llamacpp)); `lmhost model add --engine llama` uses it for that model.
 
 To set the number of GPU layers for a dense model, add `"-ngl", "<N>"` to `llama.extra_args`. A GPU with more VRAM fits more experts, so a lower `cpu_moe_layers` is faster there.
 
-## Other AMD GPUs
+## GPU target
 
-The GPU defaults suit the RX 6000 series (gfx103x). For another GPU, set `gpu.build_target` to its architecture, for example `gfx1100`, and set `gpu.hsa_override` to `""` if ROCm supports the GPU directly. Change these settings before `lmhost engine install`. Engines that are already built need `lmhost engine update llama --rebuild` and `lmhost engine update strata --rebuild`.
+With `build_target = "auto"`, lmhost reads the GPU's target from the kernel and checks which targets Fedora's rocBLAS has kernels for. Tuned kernels are faster than rocBLAS's generic fallback kernels, so the first match in this order is the build target:
+
+| Order | rocBLAS has | Build target | Example |
+|---|---|---|---|
+| 1 | Tuned kernels for the GPU's own target | The GPU's own target | gfx1100 |
+| 2 | Tuned kernels for the first target of the GPU's family | The family's first target | gfx1032 and gfx1031 use gfx1030 |
+| 3 | Fallback kernels for the GPU's own target | The GPU's own target | gfx1200 |
+
+If none matches, `lmhost doctor` reports that Fedora's rocBLAS has no kernels for the GPU. With `hsa_override = "auto"`, each ROCm build runs with the override that matches the target it was made for: none for the GPU's own target, and the target's version, such as 10.3.0 for gfx1030, otherwise.
+
+`lmhost doctor` shows the GPU, the build target and the override. To set them by hand, set both `gpu.build_target` and `gpu.hsa_override`, then run `lmhost engine update <engine> --rebuild` for each engine that is already built. Vulkan builds use neither setting.

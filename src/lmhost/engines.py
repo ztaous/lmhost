@@ -3,13 +3,15 @@
 import json
 import os
 
-from . import builds, config, paths, strata
+from . import builds, config, gpu, paths, strata
 from .builds import LlmError
 
 STRATA_MODEL_NAME = "qwen4-35b-a3b-q4_k_m"
 STRATA_ARCH = "qwen4exp_q4_lite"
 # The GGUF architecture, block count, expert count and file type (15: Q4_K_M) of the one model Strata runs.
 STRATA_GGUF = ("qwen4exp", 41, 256, 15)
+REFERENCE_CONTEXT = 131072
+REFERENCE_CPU_MOE_LAYERS = 36
 
 
 def drop_cache(path):
@@ -47,11 +49,12 @@ def llama_argv(cfg, model, build, port):
         "-ub": llama["ubatch"],
         "-b": llama["ubatch"],
         "-fa": "on",
-        "-t": llama["threads"],
         "-c": model["context"],
         "-np": 1,
         "--cache-ram": llama["cache_ram_mib"],
     }
+    if llama["threads"] != "auto":
+        table["-t"] = llama["threads"]
     if model["cpu_moe_layers"] != "auto":
         table |= {"-ngl": 99, "--n-cpu-moe": model["cpu_moe_layers"]}
     return [str(build / "bin/llama-server"), *options(table), "--jinja", *llama["extra_args"]]
@@ -84,12 +87,17 @@ def strata_config(cfg, model, build, data, port, log=None):
         "arch": STRATA_ARCH,
         "log": str(log or paths.LOGS / "strata.log"),
         "port": port,
-        "env": gpu_env(cfg),
+        "env": gpu_env(cfg, build),
     }
 
 
-def gpu_env(cfg):
-    override = cfg["gpu"]["hsa_override"]
+def gpu_env(cfg, build):
+    """The ROCm environment for a build: the HSA override for the target it was built for, which Vulkan
+    builds do not use."""
+    record = builds.info(build) or {}
+    if builds.backend(record) != "rocm":
+        return {}
+    override = gpu.override(cfg, record.get("gpu_target") or gpu.target(cfg))
     return {"HSA_OVERRIDE_GFX_VERSION": override} if override else {}
 
 
@@ -136,4 +144,4 @@ def serve(cfg):
     argv, cwd = launch(cfg, model, build, config.engine_port(cfg))
     if cwd:
         os.chdir(cwd)
-    os.execve(argv[0], argv, {**os.environ, **gpu_env(cfg)})
+    os.execve(argv[0], argv, {**os.environ, **gpu_env(cfg, build)})

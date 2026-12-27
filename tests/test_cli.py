@@ -104,14 +104,24 @@ class ModelTest(SettingsFile):
             stop.assert_called_once()
         self.assertIn("big is unloaded; the next request loads small", out)
 
-    def test_without_a_settings_file_the_builtin_preset_is_selected(self):
-        code, out = self.run_cli("model", "list")
-        self.assertEqual(code, 0)
-        self.assertTrue(out.splitlines()[1].startswith("* qwen4 "), out)
-        self.assertEqual(self.run_cli("model", "use", "qwen4")[0], 0)
-        self.assertEqual(config.load(self.path)["model"], "qwen4")
+    def test_without_a_settings_file_there_is_no_preset(self):
+        self.assertEqual(
+            self.run_cli("model", "list"), (0, "no model preset: lmhost model add <file> adds one\n")
+        )
+        self.assertEqual(self.run_cli("model", "use", "qwen4")[0], 1)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(cli.main(["start"]), 1)
+        self.assertIn("no model preset: lmhost model add <file> adds one", err.getvalue())
 
-    def test_add_writes_a_preset_from_the_file_and_does_not_select_it(self):
+    def test_a_new_preset_cannot_take_the_name_of_another(self):
+        self.path.write_text('[models.mine]\nfile = "m.gguf"\nname = "small"\nengine = "llama"\n')
+        file = self.dir / "s.gguf"
+        file.write_bytes(model_file({**META, "general.name": "small"}, TENSORS, 400))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(cli.main(["model", "add", str(file)]), 1)
+        self.assertIn("preset mine already serves the name small: --id names the new preset", err.getvalue())
+
+    def test_the_first_preset_added_is_selected(self):
         file = self.dir / "Small-Model.Q4_K_M.gguf"
         file.write_bytes(model_file({**META, "general.name": "Small Model"}, TENSORS, 400))
         code, out = self.run_cli("model", "add", str(file))
@@ -130,23 +140,27 @@ class ModelTest(SettingsFile):
                 "cpu_moe_layers": "auto",
             },
         )
-        self.assertEqual(cfg["model"], "qwen4")
+        self.assertEqual(cfg["model"], "small-model")
+        self.assertIn("it is the selected preset", out)
         self.assertEqual(self.run_cli("model", "add", str(file))[0], 1)
         self.assertEqual(self.run_cli("model", "add", str(file), "--id", "small")[0], 0)
         qwen4 = self.dir / "q.gguf"
         qwen4.write_bytes(model_file({**META, "general.name": "Qwen4 35B A3B"}, TENSORS, 400))
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            self.assertEqual(cli.main(["model", "add", str(qwen4)]), 1)
-        self.assertIn("preset qwen4 already serves the name qwen4-35b-a3b: --id", err.getvalue())
-        self.assertIn("small", config.load(self.path)["models"])
+            self.assertEqual(cli.main(["model", "add", str(qwen4), "--id", "small-model"]), 1)
+        self.assertIn("preset small-model exists", err.getvalue())
+        self.assertIn(
+            "lmhost model use qwen4-35b-a3b selects it", self.run_cli("model", "add", str(qwen4))[1]
+        )
+        self.assertEqual(list(config.load(self.path)["models"]), ["small-model", "small", "qwen4-35b-a3b"])
 
-    def test_add_to_a_file_without_presets_keeps_the_builtin_one(self):
+    def test_add_to_a_file_without_presets_keeps_its_settings(self):
         file = self.dir / "s.gguf"
         file.write_bytes(model_file(META, TENSORS, 400))
         self.path.write_text("[llama]\nthreads = 4\n")
         self.assertEqual(self.run_cli("model", "add", str(file), "--id", "s")[0], 0)
         cfg = config.load(self.path)
-        self.assertEqual((list(cfg["models"]), cfg["model"]), (["qwen4", "s"], "qwen4"))
+        self.assertEqual((list(cfg["models"]), cfg["model"], cfg["llama"]["threads"]), (["s"], "s", 4))
 
     def test_add_chooses_strata_only_for_the_model_it_runs(self):
         file = self.dir / "q.gguf"
@@ -175,7 +189,7 @@ class ModelTest(SettingsFile):
         self.path.write_text("")
         for file in (cut, projector):
             self.assertEqual(self.run_cli("model", "add", str(file))[0], 1)
-        self.assertEqual(list(config.load(self.path)["models"]), ["qwen4"])
+        self.assertEqual(list(config.load(self.path)["models"]), [])
 
     def test_remove_deletes_the_preset_but_not_the_selected_one(self):
         self.path.write_text('model = "small"\n' + TWO + "[llama]\nthreads = 4\n")
@@ -243,6 +257,8 @@ class EngineTest(SettingsFile):
             self.assertEqual(cli.main(["engine", "rollback", "strata"]), 0)
             self.stop.assert_called_once()
         switch.assert_called_with("strata", old)
+        self.path.write_text("")
+        self.assertEqual(cli.main(["engine", "rollback", "llama"]), 0)
 
     def test_test_runs_the_selftest_on_the_current_build(self):
         built = self.dir / "llama-build"
@@ -289,7 +305,8 @@ class OpenCodeTest(SettingsFile):
 
     def test_install_then_model_add_keeps_the_entry_current_and_remove_takes_it_out(self):
         self.assertEqual(cli.main(["opencode", "install"]), 0)
-        self.assertEqual(set(self.entry()["models"]), {"qwen4-35b-a3b", "qwen4-35b-a3b-nothink"})
+        self.assertEqual(self.entry()["models"], {})
+        self.assertIn("the entry lists no models: no model preset: lmhost model add", sys.stdout.getvalue())
         model = self.dir / "small.gguf"
         model.write_bytes(model_file({**META, "general.name": "small"}, TENSORS, 400))
         self.assertEqual(cli.main(["model", "add", str(model)]), 0)

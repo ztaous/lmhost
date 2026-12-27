@@ -6,6 +6,7 @@ from unittest import mock
 
 from lmhost import config, opencode, paths
 from lmhost.builds import LlmError
+from reference import REFERENCE
 
 
 class ProviderTest(unittest.TestCase):
@@ -26,8 +27,8 @@ class ProviderTest(unittest.TestCase):
         body = entry["models"]["m-nothink"]["body"]
         self.assertEqual(body, {"chat_template_kwargs": {"enable_thinking": False}})
 
-    def test_the_builtin_preset_without_a_file(self):
-        found = opencode.provider(config.parse(""))["providers"]["lmhost"]["models"]
+    def test_the_reference_preset_lists_both_thinking_modes(self):
+        found = opencode.provider(config.parse(REFERENCE))["providers"]["lmhost"]["models"]
         self.assertEqual(set(found), {"qwen4-35b-a3b", "qwen4-35b-a3b-nothink"})
         self.assertEqual(found["qwen4-35b-a3b"]["limit"]["context"], 131072)
 
@@ -52,7 +53,7 @@ class ConfigFileTest(unittest.TestCase):
         patcher = mock.patch.object(paths, "OPENCODE", self.folder)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.cfg = config.parse("")
+        self.cfg = config.parse(REFERENCE)
 
     def test_creates_opencode_json_when_there_is_no_file(self):
         self.assertTrue(opencode.install(self.cfg))

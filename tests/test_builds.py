@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from lmhost import builds, config, paths, strata
+from reference import GFX1032
 
 
 class StoreTest(unittest.TestCase):
@@ -76,6 +77,7 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(used.exists())
 
 
+@GFX1032
 class LlamaBuildTest(unittest.TestCase):
     def build(self, backend):
         tmp = tempfile.TemporaryDirectory()

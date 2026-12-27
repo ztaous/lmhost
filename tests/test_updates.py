@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from lmhost import builds, config, paths, releases, selftest, strata, updates
+from reference import GFX1032, REFERENCE
 
 
 def result(gen=30.0, pp=700.0, passed=True):
@@ -36,13 +37,14 @@ class DecideTest(unittest.TestCase):
         self.assertTrue(updates.decide(result(1.0, 1.0), result(passed=False))[0])
 
 
+@GFX1032
 class UpdateTest(unittest.TestCase):
     """updates.update with the build, the conversion and the self-test replaced by fakes."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.builds, self.cfg, self.results = builds, config.parse(""), {}
+        self.builds, self.cfg, self.results = builds, config.parse(REFERENCE), {}
         root = Path(tmp.name)
 
         def build(cfg, ref):
@@ -173,7 +175,7 @@ class UpdateTest(unittest.TestCase):
         made, _ = self.build(self.cfg, "b2")
         old = made.rename(made.with_name("b2-rocm"))
         self.builds.switch("llama", old)
-        vulkan = config.parse('[llama]\nbackend = "vulkan"\n')
+        vulkan = config.parse('[llama]\nbackend = "vulkan"\n' + REFERENCE)
         with mock.patch.object(selftest, "run_builds", side_effect=AssertionError("compared")):
             self.assertTrue(updates.install(vulkan, "llama", "b2"))
             installed = self.builds.current("llama")
@@ -211,7 +213,7 @@ class CheckTest(unittest.TestCase):
             mock.patch.object(releases, "latest", latest),
             mock.patch("sys.stdout"),
         ):
-            self.assertEqual(updates.check(config.parse(""), ["llama", "strata"]), [])
+            self.assertEqual(updates.check(config.parse(REFERENCE), ["llama", "strata"]), [])
 
     def test_the_release_you_rolled_back_from_stays_out_of_the_notice(self):
         with (
@@ -221,9 +223,10 @@ class CheckTest(unittest.TestCase):
             mock.patch.object(releases, "latest", lambda engine: "b3"),
             mock.patch("sys.stdout"),
         ):
-            self.assertEqual(updates.check(config.parse(""), ["llama"]), [])
+            self.assertEqual(updates.check(config.parse(REFERENCE), ["llama"]), [])
 
 
+@GFX1032
 class NotForStrataTest(unittest.TestCase):
     def test_strata_commands_skip_when_no_preset_uses_strata(self):
         cfg = config.parse('[models.small]\nfile = "~/m/small.gguf"\nengine = "llama"\n')

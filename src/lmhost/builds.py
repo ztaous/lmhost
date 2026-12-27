@@ -7,11 +7,11 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from . import paths, strata
+from . import gpu, paths, strata
 
 REPOS = {"llama": "https://github.com/ggml-org/llama.cpp", "strata": "https://github.com/Niko1221/Strata"}
 SOURCES = {"llama": "llama.cpp", "strata": "strata"}
-KNOWN_GOOD = {"llama": "b13712", "strata": "v0.2.41"}
+KNOWN_GOOD = {"llama": "b13712", "strata": "v0.2.44"}
 ROCM_PACKAGES = (
     "rocm-runtime",
     "rocm-hip",
@@ -169,7 +169,7 @@ def finish(engine, build, ref, commit, cfg, backend="rocm", **extra):
         **extra,
     }
     if backend == "rocm":
-        record |= {"gpu_target": cfg["gpu"]["build_target"], "rocm": rocm_versions()}
+        record |= {"gpu_target": gpu_target(cfg), "rocm": rocm_versions()}
     else:
         record["mesa"] = package_versions([MESA_PACKAGE])[MESA_PACKAGE]
     write_info(build, record)
@@ -198,19 +198,27 @@ def cmake(src, tree, flags, targets, env=None):
     run(["cmake", "--build", tree, "-j", str(os.cpu_count()), "--target", *targets], env=env)
 
 
+def gpu_target(cfg):
+    found = gpu.target(cfg)
+    if not found:
+        raise LlmError("lmhost cannot tell the GPU target: set gpu.build_target and gpu.hsa_override")
+    return found
+
+
 def backend(record):
     return (record or {}).get("backend", "rocm")
 
 
 def build_llama(cfg, ref):
-    src, commit = fetch("llama", ref)
     chosen = cfg["llama"]["backend"]
+    target = gpu_target(cfg) if chosen == "rocm" else None
+    src, commit = fetch("llama", ref)
     tree = paths.SRC / ("llama.cpp-build" if chosen == "rocm" else f"llama.cpp-build-{chosen}")
     if chosen == "vulkan":
         flags, env = [*LLAMA_FLAGS.split(), "-DGGML_VULKAN=ON"], None
     else:
         rocm, llvm = hip_toolchain()
-        flags = [*LLAMA_FLAGS.split(), "-DGGML_HIP=ON", f"-DGPU_TARGETS={cfg['gpu']['build_target']}"]
+        flags = [*LLAMA_FLAGS.split(), "-DGGML_HIP=ON", f"-DGPU_TARGETS={target}"]
         env = {**os.environ, "HIPCXX": str(llvm / "clang"), "HIP_PATH": str(rocm)}
     cmake(src, tree, flags, ["llama-server", "llama-bench", "llama-cli"], env)
     build = new_build("llama", ref)
@@ -219,6 +227,7 @@ def build_llama(cfg, ref):
 
 
 def build_strata(cfg, ref):
+    target = gpu_target(cfg)
     src, commit = fetch("strata", ref)
     rocm, llvm = hip_toolchain()
     bitcode = next((rocm / "lib64/rocm/llvm/lib/clang").rglob("amdgcn/bitcode"), None)
@@ -226,7 +235,7 @@ def build_strata(cfg, ref):
         raise LlmError(f"no amdgcn/bitcode folder under {rocm}: install rocm-device-libs")
     flags = [
         *STRATA_FLAGS.split(),
-        f"-DCMAKE_HIP_ARCHITECTURES={cfg['gpu']['build_target']}",
+        f"-DCMAKE_HIP_ARCHITECTURES={target}",
         f"-DCMAKE_HIP_COMPILER={llvm}/clang++",
         f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={rocm}",
         f"-DCMAKE_HIP_FLAGS=--rocm-path={rocm} --rocm-device-lib-path={bitcode}",
