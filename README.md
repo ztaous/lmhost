@@ -34,7 +34,7 @@ lmhost engine install llama
 ## Usage
 
 ```sh
-lmhost status               # selected preset, engine builds, API address, VRAM use
+lmhost status               # selected preset, engine builds, API address, VRAM and RAM use
 lmhost model list           # presets; * marks the selected one
 lmhost start                # load the selected model now
 lmhost stop                 # unload it and free the GPU
@@ -53,7 +53,7 @@ The defaults and all measurements in this repo come from one machine:
 | System | Fedora 45, Ryzen 5 5600, 32 GB DDR4, Radeon RX 6600 XT (8 GB) |
 | Model | Qwen4-35B-A3B Q4_K_M: mixture of experts, 3 B of 35 B parameters active per token |
 | Engine | Strata, experts in RAM, 131,072-token context |
-| Speed | 30–40 tokens per second generated, about 850 tokens per second for prompts |
+| Speed | About 38 tokens per second generated, about 850 tokens per second for prompts |
 
 Details are in [benchmarks](docs/benchmarks.md).
 

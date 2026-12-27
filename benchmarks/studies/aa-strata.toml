@@ -1,0 +1,10 @@
+# A/A: the same settings twice, to measure the noise of Strata speeds.
+name = "aa-strata"
+preset = "quick"
+blocks = 4
+
+[[variants]]
+label = "a"
+
+[[variants]]
+label = "b"

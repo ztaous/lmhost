@@ -1,0 +1,16 @@
+# Settings for the orders service.
+name = "orders"
+
+[server]
+host = "0.0.0.0"
+port = 8443
+workers = 4
+
+[tls]
+enabled = true
+cert = "/etc/orders/tls/cert.pem"
+key = "/etc/orders/tls/key.pem"
+
+[database]
+url = "postgresql://orders@db.internal/orders"
+pool = 10

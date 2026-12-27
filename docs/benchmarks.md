@@ -6,14 +6,15 @@ These measurements come from the [reference setup](../README.md#reference-setup)
 
 | Study | Question | Outcome |
 |---|---|---|
-| [1](#1-vulkan-and-rocm-model-in-vram) | Vulkan or ROCm for a model in VRAM? | Within 10 % of each other; ROCm chosen because of study 2 |
+| [1](#1-vulkan-and-rocm-model-in-vram) | Vulkan or ROCm for a model in VRAM? | ROCm generates about a third faster; with Qwen3.5-9B, its build stopped with a GPU fault in every block, Vulkan never |
 | [2](#2-expert-placement-on-llamacpp) | Best expert placement for Qwen4-35B-A3B on llama.cpp? | ROCm, 36 CPU layers, ubatch 2048: 26–28 tok/s |
 | [3](#3-strata-and-llamacpp) | Strata or llama.cpp for Qwen4-35B-A3B? | Strata in mmap mode: 1.4× generation, 1.7× prompt speed |
 | [4](#4-serving) | How does the model behave through the service? | 8–51 s first start; 2048 MiB cache limit; page cache preparation |
-| [5](#5-context-size) | Can Strata serve 131,072 tokens of context? | Yes; int8 KV cache is the default |
-| [6](#6-coding-agent-evals) | How well does it work as a coding agent? | 49 of 50 task runs passed; thinking off is 1.6× as fast |
+| [5](#5-context-size) | Can Strata serve 131,072 tokens of context, and in which KV cache format? | Yes; fp16 reads short prompts 2 % faster, and int8 stays the default |
+| [6](#6-coding-agent-evals) | How well does it work as a coding agent? | 72 % of trials passed with thinking off, 88 % with thinking on |
 | [7](#7-engine-updates) | Do engine updates change speed? | Up to 16 % faster prompts, generation within 2 % |
 | [8](#8-a-dense-model-in-vram) | How does a dense 9B model compare? | Same speed with thinking off, more tool errors, less RAM and CPU |
+| [9](#9-resource-use) | Do memory protection or CPU weights keep the engine fast next to other programs? | No; lmhost sets neither |
 
 ## Reference system
 
@@ -23,9 +24,9 @@ These measurements come from the [reference setup](../README.md#reference-setup)
 | RAM | 32 GB DDR4 (31 GiB usable) |
 | GPU | AMD Radeon RX 6600 XT (gfx1032), 8176 MiB VRAM, PCIe 3.0 x8, Resizable BAR on |
 | Storage | NVMe SSD on PCIe 3.0 x4, btrfs |
-| Software | Fedora Linux 45, ROCm 7.2 (Fedora packages), Mesa 26.2.8 RADV |
-| Engines | llama.cpp b13597, b13683 and b13712; Strata v0.2.40 and v0.2.41 |
-| Agent client | OpenCode 2.6.6 |
+| Software | Fedora Linux 45, kernel 7.3, ROCm 7.2 (Fedora packages), Mesa 26.2.8 RADV, swap on zram only |
+| Engines | llama.cpp b13597, b13683 and b13712 (ROCm; b13712 also Vulkan); Strata v0.2.40, v0.2.41 and v0.2.44 |
+| Agent client | OpenCode 2.6.7 |
 
 | Model file | Size (bytes) | SHA-256 |
 |---|---|---|
@@ -42,30 +43,70 @@ Fedora's rocBLAS has no kernels for gfx1032. All ROCm builds therefore target gf
 | [`benchmarks/scripts/moe-sweep.py`](../benchmarks/scripts/moe-sweep.py) | `llama-bench` over expert placements, with peak VRAM and an optional RAM hold |
 | [`python3 -m lmhost.bench`](../src/lmhost/bench.py) | Streamed chat requests at temperature 0: speed, long-context recall, tool calls, prompt cache reuse, peak VRAM, available RAM, disk reads |
 | [`python3 -m lmhost.evals`](../src/lmhost/evals/) | OpenCode coding tasks in a sandbox |
+| [`python3 -m lmhost.study`](../src/lmhost/study.py) | The speed test over variants of the settings, in alternating order |
+| [`python3 -m lmhost.report`](../src/lmhost/report.py) | Tables from a study's results |
 
 Raw results are in [`benchmarks/results/`](../benchmarks/results/), one folder per study; [`summarize.py`](../benchmarks/scripts/summarize.py) and the `--summary` option of the Python modules print the tables from them ([development](development.md)). Each speed-test prompt starts with a random line, so the engines cannot reuse their prompt cache between requests.
 
-Some studies use a RAM hold, which fills a given amount of RAM with random data to take it away from the page cache, as other programs do. zram cannot compress random data, so a hold takes more RAM than a desktop of the same nominal size.
+A study measures each variant once per block and reverses the order of the variants in every second block, so a slow change in temperature or system load affects all variants alike. Each variant starts its engine on a spare port while the service is stopped. The first row of each result file records the conditions of the run: lmhost commit, settings, engine build, model file, kernel, ROCm and Mesa versions, GPU clock and temperature, free RAM and load.
+
+Speeds are reported as the median with a 95 % interval of the mean; in a study each block's mean is one value. A change counts as faster or slower only when the two intervals do not overlap and the change exceeds three times the larger coefficient of variation of the two. Eval pass rates are the share of trials passed, with a 95 % interval from a bootstrap over tasks, since the trials of one task are not independent. Two eval runs are compared by the paired difference over the tasks they share.
+
+Before each run, a study reads the model's files into the page cache, and one unrecorded run of the first variant comes before the first block. Without it, the first block reads model data from disk and runs slower than the others.
+
+Some studies place another program next to the engine. A RAM hold takes a given amount of RAM away from the page cache, as other programs do: a random hold fills it with random data, which zram cannot compress, and a compressible hold with data that compresses like idle program memory. A hold reads 64 MiB of its memory again every 10 s and records how long that takes (the re-access time). A CPU load runs a given number of busy processes and records their throughput.
+
+### Noise
+
+Two A/A studies measured each engine with the same settings as two variants, over 4 blocks. The coefficient of variation of the block means was below 1 % for Strata and below 0.4 % for llama.cpp (Qwen3.5-9B, [data](../benchmarks/results/aa-llama/)). The 10 % margin of the update self-test (study 7) is well above this noise.
+
+<!-- report benchmarks/results/aa-strata -->
+| Metric | Variant | Median | 95 % interval | Blocks | Against a |
+|---|---|--:|---|--:|---|
+| Generation tok/s | a | 38.4 | 37.9 to 38.9 | 4 | - |
+| Generation tok/s | b | 38.1 | 37.6 to 38.7 | 4 | within noise |
+| Prompt tok/s, 4,096 tokens | a | 849 | 841 to 860 | 4 | - |
+| Prompt tok/s, 4,096 tokens | b | 850 | 839 to 864 | 4 | within noise |
+
+| Variant | Peak VRAM MiB | Lowest free RAM MiB | Disk reads MiB per block | Needle | Tools |
+|---|--:|--:|--:|--:|--:|
+| a | 7,786 | 23,704 | 47 | - | - |
+| b | 7,786 | 23,809 | 43 | - | - |
+<!-- end report -->
 
 ## 1. Vulkan and ROCm, model in VRAM
 
 **Question:** which GPU backend runs a model that fits in VRAM faster and more reliably?
 
-**Setup:** Qwen3.5-9B on llama.cpp b13597, all layers on the GPU, over a grid of flash attention, batch sizes and KV cache formats. Each value is the range of means over the grid ([data](../benchmarks/results/backend-comparison/)).
+**Setup:** Qwen3.5-9B on llama.cpp b13712, built once for ROCm and once for Vulkan, with all layers on the GPU and 32,768 tokens of context. The study ran the full speed test, including a 30,000-token prompt, a needle search, tool calls and a six-turn conversation, over 3 blocks ([data](../benchmarks/results/llama-backend/)).
 
-| Test | Vulkan (RADV) | ROCm |
-|---|---|---|
-| Generation, 128 tokens | 39.4–41.0 | 38.3–39.9 |
-| Generation at 8192 tokens of context | 37.8–39.5 | 36.6–38.0 when it completes |
-| Prompt, 512 tokens | 710–734 | 730–758 |
-| Prompt, 4096 tokens | 701–725 | 701–742 |
+<!-- report benchmarks/results/llama-backend -->
+| Metric | Variant | Median | 95 % interval | Blocks | Against rocm |
+|---|---|--:|---|--:|---|
+| Generation tok/s | rocm | 40.4 | 40.4 to 40.5 | 3 | - |
+| Generation tok/s | vulkan | 30.3 | 29.8 to 30.8 | 3 | slower |
+| Prompt tok/s, 4,096 tokens | rocm | 867 | 861 to 871 | 3 | - |
+| Prompt tok/s, 4,096 tokens | vulkan | 667 | 659 to 674 | 3 | slower |
+| Prompt tok/s, full context | rocm | 731 | 730 to 732 | 3 | - |
+| Prompt tok/s, full context | vulkan | 566 | 565 to 567 | 3 | slower |
+| Generation tok/s, full context | rocm | 34.4 | 34.4 to 34.5 | 3 | - |
+| Generation tok/s, full context | vulkan | 27.2 | 27.0 to 27.4 | 3 | slower |
+| First token s, later turns | rocm | 0.25 | 0.24 to 0.27 | 2 | - |
+| First token s, later turns | vulkan | 0.56 | 0.47 to 0.71 | 3 | slower |
+
+| Variant | Peak VRAM MiB | Lowest free RAM MiB | Disk reads MiB per block | Needle | Tools |
+|---|--:|--:|--:|--:|--:|
+| rocm | 7,551 | 23,849 | 13 | 6/6 | 12/12 |
+| vulkan | 7,234 | 23,276 | 3 | 9/9 | 18/18 |
+<!-- end report -->
 
 **Findings:**
-- The settings change a result by up to 6 %, and Resizable BAR by less than 3 %.
-- ROCm failed generation at 8192 tokens of context in 3 of 9 runs with a GPU memory access fault; Vulkan completed all 10.
-- Through the service, on llama.cpp b13683, the same model completed every request on ROCm (study 8).
+- ROCm generates about a third faster than Vulkan and reads prompts about 30 % faster.
+- The ROCm build stopped with a GPU memory access fault once in every block, always during a long prompt or a multi-turn test; the Vulkan build completed every run.
+- The fault remained with the prompt cache, context checkpoints, flash attention and memory mapping off, with a smaller batch, more free VRAM, no rocBLAS and four ROCm memory and copy settings changed; Strata never showed it on the same ROCm installation.
+- An earlier `llama-bench` grid on b13597 found the backends within 10 % of each other, and the same fault in 3 of 9 runs at 8192 tokens of context ([data](../benchmarks/results/backend-comparison/)).
 
-**Decision:** for a model in VRAM, the backends are within 10 % of each other, and Vulkan was more stable at 8192 tokens in this build. lmhost builds only ROCm, because ROCm is much faster with experts in RAM (study 2).
+**Decision:** ROCm stays the default, for its speed here and with experts in RAM (study 2). `llama.backend = "vulkan"` avoids the fault with this model at about 75 % of the speed.
 
 ## 2. Expert placement on llama.cpp
 
@@ -134,39 +175,58 @@ Prompt speed (4096 tokens) at each ubatch and generation speed, as Vulkan / ROCm
 
 **Question:** can Strata serve 131,072 tokens of context in 8 GB of VRAM, and with which KV cache format?
 
-**Setup:** Strata v0.2.41 at 131,072 tokens of context, with prompts of about 121,000 tokens, once with an int8 and once with an fp16 KV cache ([data](../benchmarks/results/context/)).
+**Setup:** Strata v0.2.44 at 131,072 tokens of context, with an int8 and an fp16 KV cache, over 3 blocks of the full speed test. The full-context prompt has 120,845 tokens and takes about 150 s ([data](../benchmarks/results/kv-format/)).
 
-| Test | int8 | fp16 |
-|---|---|---|
-| Codes hidden at 10, 50 and 90 % of the prompt | 3 of 3 found | 3 of 3 found |
-| Long prompt | 804–821 tok/s (about 150 s) | 655–680 tok/s (about 180 s) |
-| Generation after the long prompt | 33 tok/s | 29 tok/s |
-| Generation, short prompt | 31–40 tok/s | 30–33 tok/s |
-| Prompt, 4,096 tokens | 844–868 tok/s | 542–556 tok/s |
+<!-- report benchmarks/results/kv-format -->
+| Metric | Variant | Median | 95 % interval | Blocks | Against int8 |
+|---|---|--:|---|--:|---|
+| Generation tok/s | int8 | 38.0 | 37.8 to 38.2 | 3 | - |
+| Generation tok/s | fp16 | 38.4 | 37.5 to 39.3 | 3 | within noise |
+| Prompt tok/s, 4,096 tokens | int8 | 860 | 859 to 861 | 3 | - |
+| Prompt tok/s, 4,096 tokens | fp16 | 877 | 874 to 880 | 3 | faster |
+| Prompt tok/s, full context | int8 | 808 | 776 to 831 | 3 | - |
+| Prompt tok/s, full context | fp16 | 789 | 755 to 842 | 3 | within noise |
+| Generation tok/s, full context | int8 | 32.6 | 32.0 to 33.4 | 3 | - |
+| Generation tok/s, full context | fp16 | 31.6 | 30.1 to 33.7 | 3 | within noise |
+| First token s, later turns | int8 | 0.29 | 0.29 to 0.29 | 3 | - |
+| First token s, later turns | fp16 | 0.29 | 0.28 to 0.29 | 3 | within noise |
+
+| Variant | Peak VRAM MiB | Lowest free RAM MiB | Disk reads MiB per block | Needle | Tools |
+|---|--:|--:|--:|--:|--:|
+| int8 | 7,888 | 22,139 | 5,396 | 9/9 | 18/18 |
+| fp16 | 7,890 | 21,329 | 5,352 | 9/9 | 18/18 |
+<!-- end report -->
 
 **Findings:**
 - Both formats fit and found every hidden code.
-- With int8, Strata kept part of the KV cache in RAM (up to 1.3 GiB) and had room for 2,050 experts in VRAM, against 733 with fp16, so the speed gap does not come from the format alone.
+- fp16 read 4,096-token prompts 2 % faster; generation and full-context prompts were within noise.
+- On Strata v0.2.41, the fp16 cache left room for 733 experts in VRAM against 2,050 with int8, and read prompts about a third slower ([data](../benchmarks/results/context/)); on v0.2.44 that gap is gone.
 
-**Decision:** Strata runs with 131,072 tokens and an int8 KV cache by default (`strata.kv`), because OpenCode compacted a project review after a few files at 32,768. llama.cpp stays at 32,768 tokens, where it uses 7.0 GiB of VRAM.
+**Decision:** Strata runs with 131,072 tokens and an int8 KV cache by default (`strata.kv`), whose KV cache takes half the memory of an fp16 cache. The full context matters because OpenCode compacted a project review after a few files at 32,768 tokens. llama.cpp stays at 32,768 tokens, where it uses 7.0 GiB of VRAM.
 
 ## 6. Coding agent evals
 
-**Question:** does the model complete small coding tasks through an agent, and what does thinking add?
+**Question:** does the model complete coding tasks through an agent, and what does thinking add?
 
-**Setup:** 10 small Python tasks, such as fixing a failing test, renaming across files or answering a question about the code, each given to `opencode run` through the service and checked by a hidden script. Each run gets a fresh repository in a sandbox with no access to the checks ([data](../benchmarks/results/evals/)).
+**Setup:** 20 Python tasks in three tiers. Tier 1 holds 10 small tasks, such as fixing a failing test or renaming across files; tiers 2 and 3 hold 10 tasks that need several files, a ticket, a log or a traceback. `opencode run` gets each task twice through the service, in a fresh repository in a sandbox. Hidden checks test the requested change and the behavior that must stay the same ([data](../benchmarks/results/evals/)).
 
-| Engine, thinking | Task runs passed | Median time per task | Mean turns | Largest context |
-|---|---|---|---|---|
-| Strata, on | 20/20 | 37 s | 5.7 | 12,955 |
-| Strata, off | 19/20 | 23 s | 5.1 | 7,897 |
-| llama.cpp, on | 10/10 | 45 s | 5.8 | 14,048 |
+<!-- report benchmarks/results/evals -->
+| Run | Tasks | Trials | Passed | 95 % interval | Every trial |
+|---|--:|--:|--:|---|--:|
+| strata-qwen4-35b-a3b-nothink | 20 | 40 | 72 % | 52 % to 88 % | 13 |
+| strata-qwen4-35b-a3b-think | 20 | 40 | 88 % | 75 % to 98 % | 16 |
+| llama-qwen3-5-9b-nothink | 20 | 40 | 72 % | 52 % to 90 % | 13 |
+<!-- end report -->
 
 **Findings:**
-- Thinking off is 1.6× as fast as thinking on, with about the same number of turns; its one failure is too few to show a difference in pass rate.
-- Larger code bases and contexts above about 14,000 tokens were not tested.
+- Thinking raised the pass rate from 72 to 88 % and took about 2.8 times as long per task (median 88 s against 31 s); the gain came from tiers 2 and 3, with 17 of 20 trials passed against 11.
+- With thinking off, Qwen4-35B-A3B on Strata and Qwen3.5-9B on llama.cpp passed the same share, with intervals too wide to separate them, and failed partly different tasks.
+- Two checks were faulty, and the table counts their trials as failures: task 13's ticket did not name the fields that its check expects (all 6 trials failed), and task 19's hidden tests rejected a valid fix that removes a cache (1 trial with thinking off for each model).
+- With both checks fixed, Qwen4-35B-A3B passed tasks 13 and 19 in 2 of 2 trials each with thinking off ([data](../benchmarks/results/evals-reruns/)).
+- With thinking on, it passed task 13 in 1 of 2 trials and task 19 in 1 trial; the other task 19 trial never reached the model, because the connection between the sandbox and the service failed.
+- With thinking off, the pass rate lies inside the 40–80 % range in which the evals can show a change in either direction.
 
-**Decision:** the OpenCode entry offers both modes, and thinking off is the suggested choice for small tasks.
+**Decision:** the OpenCode entry offers both modes. Thinking off suits small tasks, and thinking on tasks across several files.
 
 ## 7. Engine updates
 
@@ -179,8 +239,9 @@ Prompt speed (4096 tokens) at each ubatch and generation speed, as Vulkan / ROCm
 | llama.cpp b13597 → b13683 | Qwen4-35B-A3B | 26.9 → 27.0 tok/s | 434 → 466 tok/s |
 | llama.cpp b13683 → b13712 | Qwen3.5-9B | 40.4 → 40.4 tok/s | 878 → 881 tok/s |
 | Strata v0.2.40 → v0.2.41 | Qwen4-35B-A3B | 40.2 → 39.5 tok/s | 735 → 853 tok/s |
+| Strata v0.2.41 → v0.2.44 | Qwen4-35B-A3B | 36.6 → 37.1 tok/s | 684 → 723 tok/s |
 
-**Result:** all three updates met the 90 % rule.
+**Result:** all four updates met the 90 % rule.
 
 ## 8. A dense model in VRAM
 
@@ -203,3 +264,53 @@ Prompt speed (4096 tokens) at each ubatch and generation speed, as Vulkan / ROCm
 The memory and CPU values are single samples taken during one request. The 9B model's tool errors were calls that OpenCode rejected; the model corrected them, and every run passed.
 
 **Result:** with thinking off, the 9B model is as fast as Qwen4 on Strata on these small tasks, and it uses much less RAM and CPU. With thinking on, it takes 1.6× as long per task, and it makes more tool errors.
+
+## 9. Resource use
+
+**Question:** do memory protection or CPU weights keep the engine fast while other programs use the machine?
+
+**Setup:** Strata with the reference model next to another program, over 2 or 3 blocks of the short speed test. For memory, a compressible hold of 4 to 8 GiB, with and without memory protection: `MemoryLow` on the engine's slice, sized for its model data, and on the user's slices above it. Swappiness was 35 for the 4 and 8 GiB holds, where the 8 GiB study also compared 100 and 180, and 100 for 5 to 7 GiB ([4 GiB](../benchmarks/results/memory-protection/), [8 GiB](../benchmarks/results/memory-protection-8g/)). For CPU, 12 busy processes next to the engine, with its CPU and IO weights at 200 or 50 against 100 for other programs ([data](../benchmarks/results/cpu-weights/)).
+
+<!-- report benchmarks/results/memory-protection-band -->
+| Metric | Variant | Median | 95 % interval | Blocks | Against none-5 |
+|---|---|--:|---|--:|---|
+| Generation tok/s | none-5 | 31.1 | 22.3 to 39.4 | 3 | - |
+| Generation tok/s | protected-5 | 29.9 | 27.8 to 32.9 | 3 | within noise |
+| Generation tok/s | none-6 | 23.0 | 6.96 to 45.3 | 3 | within noise |
+| Generation tok/s | protected-6 | 29.1 | 19.3 to 35.5 | 3 | within noise |
+| Generation tok/s | none-7 | 27.9 | 19.5 to 34.3 | 3 | within noise |
+| Generation tok/s | protected-7 | 28.2 | 18.9 to 35.0 | 3 | within noise |
+| Prompt tok/s, 4,096 tokens | none-5 | 614 | 407 to 794 | 3 | - |
+| Prompt tok/s, 4,096 tokens | protected-5 | 593 | 553 to 628 | 3 | within noise |
+| Prompt tok/s, 4,096 tokens | none-6 | 612 | 485 to 796 | 3 | within noise |
+| Prompt tok/s, 4,096 tokens | protected-6 | 557 | 479 to 668 | 3 | within noise |
+| Prompt tok/s, 4,096 tokens | none-7 | 592 | 576 to 613 | 3 | within noise |
+| Prompt tok/s, 4,096 tokens | protected-7 | 527 | 421 to 678 | 3 | within noise |
+
+| Variant | Peak VRAM MiB | Lowest free RAM MiB | Disk reads MiB per block | Needle | Tools |
+|---|--:|--:|--:|--:|--:|
+| none-5 | 7,837 | 18,685 | 6,971 | - | - |
+| protected-5 | 7,837 | 18,223 | 12,184 | - | - |
+| none-6 | 7,837 | 17,593 | 6,011 | - | - |
+| protected-6 | 7,837 | 17,367 | 17,505 | - | - |
+| none-7 | 7,837 | 16,679 | 9,388 | - | - |
+| protected-7 | 7,837 | 16,519 | 21,147 | - | - |
+
+| Variant | Re-access median s | Re-access p95 s | CPU load Mops/s | OOM kills |
+|---|--:|--:|--:|--:|
+| none-5 | 0.27 | 1.21 | - | 0 |
+| protected-5 | 0.15 | 0.31 | - | 0 |
+| none-6 | 0.23 | 1.33 | - | 0 |
+| protected-6 | 0.17 | 0.42 | - | 0 |
+| none-7 | 0.26 | 1.23 | - | 0 |
+| protected-7 | 0.17 | 0.59 | - | 0 |
+<!-- end report -->
+
+**Findings:**
+- With 4 GiB held, the model data stayed in RAM, and the engine generated 37 tok/s with and without protection.
+- With 5 to 7 GiB held, protection about doubled the engine's disk reads and kept the hold's memory in RAM instead, so the hold's slowest re-access times fell from about 1.2 s to 0.3–0.6 s; generation stayed within noise.
+- With 8 GiB held and protection, swappiness 100 and 180 did not change the speed, and the hold's slowest re-access times rose from 0.22 s at 35 to 0.85–1.14 s.
+- With 8 GiB held, the engine read 26–28 GiB per block in every variant and generated 22–24 tok/s, whatever the protection and swappiness.
+- Next to 12 busy processes, the engine generated 16.7 tok/s with either weight, and the busy processes did the same work.
+
+**Decision:** lmhost sets no memory protection and no CPU or IO weights. With swap on zram only, `lmhost doctor` recommends swappiness 100, at which Linux weighs swapping and dropping file data equally; no value between 35 and 180 changed the engine's speed.

@@ -37,6 +37,7 @@ When the editor closes, lmhost checks the file. If it is not valid, lmhost print
 
 | Setting | Default | Description |
 |---|---|---|
+| `backend` | `"rocm"` | GPU backend for new llama.cpp builds: `rocm` or `vulkan`. After a change, `lmhost engine update llama --rebuild` builds it; `lmhost doctor` reports a build of the other backend. |
 | `ubatch` | `2048` | Prompt batch size, at least 1 |
 | `threads` | `6` | CPU threads, at least 1 |
 | `cache_ram_mib` | `2048` | RAM for llama.cpp's prompt cache (`--cache-ram`) |

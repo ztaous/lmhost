@@ -1,0 +1,6 @@
+# Site settings.
+title = "Field notes"
+disabled = ["analytics"]
+
+[overrides]
+search = { priority = 5 }

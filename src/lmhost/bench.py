@@ -1,7 +1,7 @@
 """Benchmark a running OpenAI-compatible server (llama-server or Strata) with the same requests.
 
 Usage (from the repo, with PYTHONPATH=src):
-  python3 -m lmhost.bench [--full]       the service from the settings, compared with the last run
+  python3 -m lmhost.bench [--full]       the service from the settings, compared with the previous run
   python3 -m lmhost.bench <label> --url <http://host:port> --model <name> --model-file <file> [options]
   python3 -m lmhost.bench --compare <a.jsonl> <b.jsonl>
   python3 -m lmhost.bench --summary <results.jsonl>...
@@ -37,7 +37,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import builds, config, paths
+from . import builds, config, paths, report, results
 from .sysmon import MIB, Sampler, disk_stat, gpu_sysfs, hold_memory
 
 RESULTS = paths.RESULTS / "bench"
@@ -190,8 +190,7 @@ def good_call(row):
 
 def compare(a_path, b_path):
     def answers(path):
-        rows = map(json.loads, Path(path).read_text().splitlines())
-        return {r["prompt"]: r["text"] for r in rows if r["test"] == "parity" and "text" in r}
+        return {r["prompt"]: r["text"] for r in results.rows(path) if r["test"] == "parity" and "text" in r}
 
     a, b = answers(a_path), answers(b_path)
     both = [p for p in PARITY if p in a and p in b]
@@ -209,8 +208,8 @@ def compare(a_path, b_path):
 def summary(files):
     groups = {}
     for path in files:
-        for r in map(json.loads, Path(path).read_text().splitlines()):
-            if r["test"] != "parity" and "error" not in r:
+        for r in results.rows(path):
+            if "label" in r and r["test"] != "parity" and "error" not in r:
                 groups.setdefault((r["label"], r.get("hold_gib", 0), r["test"]), []).append(r)
     print(
         "| label | hold GiB | test | prompt tokens | prompt tok/s | generation tok/s | lowest free MiB"
@@ -249,18 +248,17 @@ def service_run(full):
     engine, name = chosen["engine"], chosen["name"]
     pattern = f"*-serve-{engine}-{name}-*.jsonl"
     previous = builds.latest(RESULTS.glob(pattern))
-    code = main(service_args(cfg, f"{engine}-{name}-{builds.require_current(engine).name}", full))
+    build = builds.require_current(engine)
+    code = main(service_args(cfg, f"{engine}-{name}-{build.name}", full) + ["--build", str(build)], cfg)
     if code:
         return code
-    if previous:
-        print(f"\nprevious run ({previous.name}):")
-        summary([previous])
-    print("\nthis run:")
-    summary([builds.latest(RESULTS.glob(pattern))])
+    print("\nthis run" + (f", against {previous.name}:" if previous else ":"))
+    rows = results.rows(builds.latest(RESULTS.glob(pattern)))
+    print("\n".join(report.terminal(rows, results.rows(previous) if previous else None)))
     return 0
 
 
-def main(argv=None):
+def main(argv=None, cfg=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("label", nargs="?", help="without a label: test the service from the settings")
     ap.add_argument("--full", action="store_true", help="service run: all tests, 3 runs each")
@@ -277,6 +275,9 @@ def main(argv=None):
         default=0,
         help="hold this much RAM during the run to model desktop memory use",
     )
+    ap.add_argument("--build", type=Path, help="engine build folder, recorded in the manifest")
+    ap.add_argument("--variant", help="study variant, recorded in each row")
+    ap.add_argument("--block", type=int, help="study block, recorded in each row")
     ap.add_argument("--out-dir", type=Path, default=RESULTS)
     ap.add_argument("--compare", nargs=2, metavar="JSONL")
     ap.add_argument("--summary", nargs="+", metavar="JSONL")
@@ -292,10 +293,17 @@ def main(argv=None):
 
     gpu, stat = gpu_sysfs(), disk_stat(a.model_file)
     total_vram = int((gpu / "mem_info_vram_total").read_text())
-    name = f"{datetime.now():%F-%H%M%S}-serve-{a.label}" + (f"-hold{a.hold_gib}" if a.hold_gib else "")
+    if a.variant:
+        name = f"{datetime.now():%F-%H%M%S}-{a.variant}-b{a.block}"
+    else:
+        name = f"{datetime.now():%F-%H%M%S}-serve-{a.label}" + (f"-hold{a.hold_gib}" if a.hold_gib else "")
+    study = {"variant": a.variant, "block": a.block} if a.variant else {}
     a.out_dir.mkdir(parents=True, exist_ok=True)
     out = a.out_dir / f"{name}.jsonl"
     held = hold_memory(a.hold_gib) if a.hold_gib else None
+    results.start(
+        out, results.manifest(cfg, a.build, a.model_file, label=a.label, url=a.url, model=a.model, **study)
+    )
 
     def run(test, n, key, messages, max_tokens, check=None, save=True, tools=None):
         if isinstance(messages, str):
@@ -317,13 +325,12 @@ def main(argv=None):
             "min_avail_mib": s.min_avail // MIB,
             "disk_read_mib": round(s.read_mib),
             "hold_gib": a.hold_gib,
+            **study,
         }
         if check and "error" not in row:
             row["found"] = check(row)
         if save or "error" in row:
-            with out.open("a") as f:
-                kept = {k: v for k, v in row.items() if k != "text" or test in ("parity", "tools")}
-                f.write(json.dumps(kept) + "\n")
+            results.append(out, {k: v for k, v in row.items() if k != "text" or test in ("parity", "tools")})
         if "error" in row:
             print(
                 f"{test} run {n}: {row['error']}  avail {row['min_avail_mib']} MiB"

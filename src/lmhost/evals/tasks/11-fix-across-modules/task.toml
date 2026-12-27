@@ -1,0 +1,3 @@
+tier = 2
+fail_to_pass = ["test_money_f2p.py"]
+keep_passing = ["test_shop_keep.py"]

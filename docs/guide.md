@@ -62,7 +62,7 @@ llama.cpp runs a model that fits in VRAM entirely on the GPU, and keeps part of 
 
 `lmhost engine install <engine>` builds the version lmhost was tested with, or the release given with `--version`, and runs the self-test: a chat request, a tool call and a speed measurement with the model of a preset that uses the engine. The test takes about two minutes, and the API is unavailable meanwhile. If the test passes, the build becomes current.
 
-`lmhost engine update` builds the newest release of each installed engine and tests it against the current build in the same run. The new build becomes current if its chat and tool call are correct and both its generation and prompt speeds reach at least 90 % of the current build's. Otherwise the current build stays, and the command prints the reason.
+`lmhost engine update` builds the newest release of each installed engine and tests it against the current build in the same run. The new build becomes current if its chat and tool call are correct and both its generation and prompt speeds reach at least 90 % of the current build's. Otherwise the current build stays, and the command prints the reason. After a change of `llama.backend`, the new build needs only a correct chat and tool call, since builds of different backends are not compared for speed.
 
 `lmhost engine update --check` lists newer releases without building them. With the default `updates.check = "weekly"`, a timer runs this check once a week and shows a desktop notice when new releases exist.
 
@@ -76,7 +76,7 @@ The API address is a systemd socket that stays open for the login session. The f
 
 After 15 minutes without a request, the engine stops and frees its VRAM and RAM. `lmhost stop` does the same immediately, and `lmhost start` loads the model without waiting for a request.
 
-`lmhost status` shows the state of the service, the selected preset and the engine builds, followed by the paths lmhost uses:
+`lmhost status` shows the state of the service, the selected preset, the engine builds, and the VRAM and RAM in use:
 
 ```
 service    idle: the next request starts it
@@ -85,7 +85,10 @@ llama      b13712-20261225-150827, commit 0376b39f91
 strata     no build
 API        http://127.0.0.1:8080/v1, unloads after 15min idle
 VRAM       726 of 8176 MiB in use
+model RAM  4.6 of 5.3 GiB of model data in RAM
 ```
+
+While the engine runs, a `memory` row adds the RAM that the service uses and its memory pressure: the share of the last 10 seconds in which its processes waited for memory.
 
 `lmhost logs` prints the service log, and `lmhost logs --engine` prints Strata's own log.
 
@@ -127,13 +130,19 @@ After `install`, the commands that change presets (`model add`, `model remove`, 
 
 An unloaded model uses no VRAM and no RAM. A loaded model fills most of the VRAM, and `lmhost stop` frees it for other programs. A model that fits on the GPU needs little RAM. Strata reads the reference model's experts from the page cache, the file data that Linux keeps in free RAM, and needs about 21 GiB of it for full speed.
 
-When other programs take that RAM, Strata reads its experts from disk again and slows down, and requests still complete. The [measurements](benchmarks.md#8-a-dense-model-in-vram) compare both cases.
+When other programs take that RAM, Strata reads its experts from disk again and slows down, and requests still complete. The `model RAM` row of `lmhost status` shows how much of the model's data is in RAM. The [measurements](benchmarks.md#8-a-dense-model-in-vram) compare both cases.
+
+With swap on zram only, `lmhost doctor` recommends `vm.swappiness = 100`. Linux then compresses idle program memory into zram as readily as it drops file data ([resource use](benchmarks.md#9-resource-use)).
+
+Programs that keep every CPU thread busy slow the engine down: next to 12 busy processes, the reference model generated about 17 tok/s, against about 38 tok/s on an idle machine.
 
 ## Troubleshooting
 
-`lmhost doctor` checks the service units, the engine builds, the model files, the system packages, the GPU, free disk space, the settings file, the installed copy and the OpenCode entry. Each problem comes with a command that fixes it.
+`lmhost doctor` checks the service units, the engine builds, the model files, the system packages, the GPU, free disk space, the swap settings, the settings file, the installed copy and the OpenCode entry. Each problem comes with a command that fixes it.
 
 If the engine fails to start, the request fails within about 10 seconds, and the next request starts the engine again. `lmhost logs` and `lmhost logs --engine` show the reason, and `lmhost engine test` checks whether the current build still answers correctly.
+
+With some models, the ROCm build of llama.cpp can stop with `Memory access fault by GPU` during a request ([measurements](benchmarks.md#1-vulkan-and-rocm-model-in-vram)); the next request starts it again. A Vulkan build does not have this fault and runs at about 75 % of the ROCm speed: set `llama.backend = "vulkan"` and run `lmhost engine update llama --rebuild`.
 
 To convert the reference model again, delete its folder in `~/models/lmhost/strata/` and run `lmhost engine install strata --version <current version>`.
 
@@ -141,7 +150,7 @@ To convert the reference model again, delete its folder in `~/models/lmhost/stra
 
 | Command | Description |
 |---|---|
-| `lmhost status` | Show the selected preset, engine builds, API address and VRAM use |
+| `lmhost status` | Show the selected preset, engine builds, API address, and VRAM and RAM use |
 | `lmhost start` | Load the selected model now |
 | `lmhost stop` | Unload the model and free the GPU |
 | `lmhost logs [-f] [-n LINES] [--engine]` | Show the service log, or Strata's own log |

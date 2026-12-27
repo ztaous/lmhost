@@ -1,0 +1,12 @@
+# Strata KV cache format at the full 131,072-token context; int8 is the default setup.
+name = "kv-format"
+preset = "standard"
+blocks = 3
+
+[[variants]]
+label = "int8"
+settings = { strata = { kv = "int8" } }
+
+[[variants]]
+label = "fp16"
+settings = { strata = { kv = "fp16" } }

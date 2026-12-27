@@ -1,12 +1,13 @@
 """lmhost doctor: find problems and print the fix for each."""
 
 import os
+import re
 import shutil
 import socket
 import subprocess
 from pathlib import Path
 
-from . import builds, config, engines, gguf, gpu, opencode, paths, service, strata
+from . import builds, config, engines, gguf, gpu, memory, opencode, paths, service, strata, updates
 from .builds import LlmError
 from .config import ConfigError
 from .install import install_info, stale_install
@@ -14,8 +15,14 @@ from .install import install_info, stale_install
 SERVICE_TOOLS = {"curl": "curl"}
 EVAL_TOOLS = {"bwrap": "bubblewrap"}
 BUILD_TOOLS = {"git": "git-core", "cmake": "cmake", "ninja": "ninja-build", "hipconfig": "hipcc"}
+VULKAN_TOOLS = {"glslc": "glslc"}
+VULKAN_PACKAGES = ("vulkan-headers", "vulkan-loader-devel", builds.MESA_PACKAGE)
 BUILD_PACKAGES = ("rocm-hip-devel", "rocblas-devel", "hipblas-devel")
 FREE_GIB = 10
+SWAPPINESS = 100
+FULL_SLOTS = 2050
+SLOTS = re.compile(r"expert cache (\d+) slots")
+SYSCTL_CONF = Path("/etc/sysctl.conf")
 
 
 class Report:
@@ -99,6 +106,12 @@ def check_build(r, cfg, engine):
         r.fail(f"{engine}: build {build.name} does not start", f"lmhost engine update {engine} --rebuild")
     else:
         r.ok(f"{engine}: build {build.name} starts")
+    if engine == "llama" and not updates.same_backend(cfg, engine, build):
+        r.warn(
+            f"llama: build {build.name} uses {builds.backend(record)},"
+            f" the settings ask for {cfg['llama']['backend']}",
+            "lmhost engine update llama --rebuild",
+        )
     changed = builds.rocm_changes(record)
     if changed:
         r.fail(
@@ -154,7 +167,7 @@ def check_opencode(r, cfg):
         r.ok(f"OpenCode entry matches the settings ({paths.short(file)})")
 
 
-def check_system(r):
+def check_system(r, cfg):
     dev = gpu.device()
     if dev is None or not os.access("/dev/kfd", os.R_OK | os.W_OK):
         r.fail(
@@ -177,10 +190,35 @@ def check_system(r):
     missing = [package for tool, package in BUILD_TOOLS.items() if not shutil.which(tool)]
     query = subprocess.run(["rpm", "-q", *BUILD_PACKAGES], capture_output=True, text=True).stdout
     missing += [p for p in BUILD_PACKAGES if f"package {p} is not installed" in query]
+    if cfg["llama"]["backend"] == "vulkan":
+        missing += [package for tool, package in VULKAN_TOOLS.items() if not shutil.which(tool)]
+        query = subprocess.run(["rpm", "-q", *VULKAN_PACKAGES], capture_output=True, text=True).stdout
+        missing += [p for p in VULKAN_PACKAGES if f"package {p} is not installed" in query]
     if missing:
         r.warn("build tools missing", f"sudo dnf install {' '.join(missing)}")
     else:
         r.ok("build tools installed")
+
+
+def check_memory(r, cfg):
+    model = config.selected(cfg)
+    if memory.zram_only() and memory.swappiness() != SWAPPINESS:
+        fix = [f"printf 'vm.swappiness = {SWAPPINESS}\\n' | sudo tee /etc/sysctl.d/90-lmhost.conf"]
+        if SYSCTL_CONF.is_file() and re.search(r"(?m)^\s*vm\.swappiness", SYSCTL_CONF.read_text()):
+            fix.append("sudo sed -i '/^\\s*vm.swappiness/d' /etc/sysctl.conf")
+        r.warn(
+            f"vm.swappiness is {memory.swappiness()}; with swap on zram only, use {SWAPPINESS}",
+            "\n           ".join(fix + ["sudo sysctl --system"]),
+        )
+    log = paths.LOGS / "strata.log"
+    if model["engine"] == "strata" and cfg["strata"]["kv"] == "int8" and log.is_file():
+        slots = SLOTS.findall(log.read_text(errors="replace"))
+        if slots and int(slots[-1]) < FULL_SLOTS * 0.8:
+            r.warn(
+                f"Strata started with {slots[-1]} expert slots, about {FULL_SLOTS} with a free GPU:"
+                " other programs held VRAM, which slows generation",
+                "close the programs that use VRAM, then lmhost stop and lmhost start",
+            )
 
 
 def run():
@@ -206,7 +244,8 @@ def run():
         check_build(r, cfg, engine)
     check_model(r, cfg)
     check_opencode(r, cfg)
-    check_system(r)
+    check_memory(r, cfg)
+    check_system(r, cfg)
     print(
         f"\n{r.problems} problem{'s' if r.problems != 1 else ''} found"
         if r.problems

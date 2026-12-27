@@ -1,6 +1,7 @@
 """The OpenCode coding suite: each task runs through `opencode run` in a sandbox, then its check runs."""
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -10,10 +11,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.request
 from pathlib import Path
 
-from .. import opencode, paths
+from .. import opencode, paths, results, stats
 from ..service import PROXYD
 
 HERE = Path(__file__).resolve().parent
@@ -40,7 +42,10 @@ def inner_bridge(api):
     )
 
 
-def sandbox(root, check=False):
+HIDDEN = ("/home", "/tmp", "/run", "/var/tmp")
+
+
+def sandbox(root, check=False, env=None):
     args = [
         "bwrap",
         "--ro-bind",
@@ -50,17 +55,10 @@ def sandbox(root, check=False):
         "/dev",
         "--proc",
         "/proc",
-        "--tmpfs",
-        "/home",
-        "--tmpfs",
-        "/tmp",
-        "--tmpfs",
-        "/run",
-        "--tmpfs",
-        "/var/tmp",
+        *(arg for folder in HIDDEN for arg in ("--tmpfs", folder)),
     ]
     if check:
-        args += ["--ro-bind", str(HERE), str(HERE)]
+        args += ["--ro-bind", str(HERE), str(HERE), "--ro-bind", str(TASKS), str(TASKS)]
     else:
         package = opencode_binary().parents[1]
         args += ["--ro-bind", str(package), str(package)]
@@ -75,6 +73,7 @@ def sandbox(root, check=False):
         "--new-session",
         "--clearenv",
         *(["--setenv", "PYTHONPATH", str(HERE)] if check else []),
+        *[arg for key, value in (env or {}).items() for arg in ("--setenv", key, value)],
         "--setenv",
         "PATH",
         os.environ.get("PATH", "/usr/bin:/bin"),
@@ -142,11 +141,36 @@ def make_root():
     return root
 
 
-def task_dirs(selected):
+def task_dirs(selected=None, tiers=None):
     dirs = sorted(d for d in TASKS.iterdir() if d.is_dir())
     if selected:
         dirs = [d for d in dirs if d.name.split("-")[0] in selected or d.name in selected]
+    if tiers:
+        dirs = [d for d in dirs if task_info(d)["tier"] in tiers]
     return dirs
+
+
+def task_info(task):
+    return tomllib.loads((task / "task.toml").read_text())
+
+
+def tree_hash(*paths_):
+    digest = hashlib.sha256()
+    for root in paths_:
+        files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
+        for path in files:
+            if "__pycache__" not in path.parts:
+                digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()[:12]
+
+
+def harness_hash():
+    """The code that runs and checks the tasks; with the OpenCode version, it fixes the harness."""
+    return tree_hash(HERE / "runner.py", HERE / "checklib.py")
+
+
+def task_hashes(dirs):
+    return {task.name: tree_hash(task) for task in dirs}
 
 
 def check(task, repo, wrap=()):
@@ -165,21 +189,29 @@ def check(task, repo, wrap=()):
 
 
 def verify(tasks=None):
+    """Each task's start state must fail its check and keep its keep-passing tests, and its reference
+    solution must pass."""
     bad = 0
     for task in task_dirs(tasks):
         root = make_root()
+        keep = bool(task_info(task).get("keep_passing"))
         try:
             shutil.copytree(task / "start", root / "repo", dirs_exist_ok=True)
             start_ok, start_msg = check(task, root / "repo", sandbox(root, check=True))
+            keep_ok, keep_msg = True, ""
+            if keep:
+                only = {"CHECK_ONLY": "keep_passing"}
+                keep_ok, keep_msg = check(task, root / "repo", sandbox(root, check=True, env=only))
             shutil.copytree(task / "solution", root / "repo", dirs_exist_ok=True)
             sol_ok, sol_msg = check(task, root / "repo", sandbox(root, check=True))
         finally:
             shutil.rmtree(root)
-        good = not start_ok and sol_ok
+        good = not start_ok and keep_ok and sol_ok
         bad += not good
         print(
             f"{'ok  ' if good else 'FAIL'} {task.name}: start -> {start_msg or 'pass'}"
-            f" | solution -> {sol_msg or 'pass'}"
+            + (f" | keep-passing on start -> {keep_msg or 'pass'}" if keep else "")
+            + f" | solution -> {sol_msg or 'pass'}"
         )
     return 1 if bad else 0
 
@@ -326,20 +358,27 @@ def run_task(task, cfg, model, time_limit, log):
         shutil.rmtree(root, ignore_errors=True)
 
 
-def run_suite(cfg, label, model, engine, repeat=1, tasks=None, time_limit=900):
+def run_suite(
+    cfg, label, model, engine, repeat=2, tasks=None, time_limit=900, build=None, model_file=None, tiers=None
+):
     stamp = time.strftime("%Y-%m-%d-%H%M%S")
     out = RESULTS / f"{stamp}-{label}.jsonl"
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    version = json.loads((opencode_binary().parents[1] / "package.json").read_text())["version"]
-    common = {"label": label, "model": model, "engine": engine, "opencode": version}
+    dirs = task_dirs(tasks, tiers)
+    hashes = task_hashes(dirs)
+    head = results.manifest(
+        cfg, build, model_file, label=label, model=model, time_limit=time_limit, repeat=repeat,
+        harness=harness_hash(), task_set=tree_hash(*dirs), tasks=hashes,
+    )  # fmt: skip
     with urllib.request.urlopen(f"http://{cfg['service']['listen']}/health", timeout=300):
         pass
+    results.start(out, head)
+    common = {"label": label, "model": model, "engine": engine, "opencode": head["opencode"]}
     for n in range(1, repeat + 1):
-        for task in task_dirs(tasks):
+        for task in dirs:
             log = LOGS / out.stem / f"{task.name}-{n}.jsonl"
-            row = {"task": task.name, "run": n, **common, **run_task(task, cfg, model, time_limit, log)}
-            with out.open("a") as f:
-                f.write(json.dumps(row) + "\n")
+            row = {"task": task.name, "tier": task_info(task)["tier"], "task_hash": hashes[task.name]}
+            row |= {"run": n, **common, **run_task(task, cfg, model, time_limit, log)}
+            results.append(out, row)
             print(
                 f"{'pass' if row['passed'] else 'FAIL'} {task.name} run {n}: {row['seconds']} s, "
                 f"{row['turns']} turns, {row['tool_calls']} tools ({row['tool_errors']} errors), "
@@ -350,21 +389,76 @@ def run_suite(cfg, label, model, engine, repeat=1, tasks=None, time_limit=900):
     return out
 
 
+def by_task(rows):
+    found = {}
+    for row in rows:
+        found.setdefault(row["task"], []).append(bool(row["passed"]))
+    return found
+
+
+def percent(share):
+    return f"{share * 100:.0f} %"
+
+
 def summary(files):
-    print(
-        f"{'file':44} {'pass':>7} {'median s':>9} {'total min':>10} {'turns':>6} {'tool err':>9} "
-        f"{'out tok':>8} {'think tok':>10} {'peak ctx':>9}"
-    )
+    """Per result file: the pass rate with its interval, then time, turns and tokens per task."""
     for path in files:
-        rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
-        failed = sorted({r["task"].split("-")[0] for r in rows if not r["passed"]})
+        _, rows = results.read(path)
+        tasks = by_task(rows)
+        rate = stats.pass_rate(tasks)
         seconds = [r["seconds"] for r in rows]
+        every = round(rate["every_trial"] * rate["tasks"])
+        print(Path(path).stem)
         print(
-            f"{Path(path).stem[:44]:44} {sum(r['passed'] for r in rows):>3}/{len(rows):<3} "
-            f"{statistics.median(seconds):>9.0f} {sum(seconds) / 60:>10.1f} "
-            f"{statistics.mean(r['turns'] for r in rows):>6.1f} {sum(r['tool_errors'] for r in rows):>9} "
-            f"{statistics.mean(r['output_tokens'] for r in rows):>8.0f} "
-            f"{statistics.mean(r['reasoning_tokens'] for r in rows):>10.0f} "
-            f"{max(r['peak_context'] for r in rows):>9}  failed: {','.join(failed) or '-'}"
+            f"  passed {percent(rate['share'])} of {rate['trials']} trials"
+            f" (95 % interval {percent(rate['low'])} to {percent(rate['high'])});"
+            f" {every} of {rate['tasks']} tasks passed every trial"
         )
+
+        def mean(key):
+            return statistics.mean(r[key] for r in rows)
+
+        print(
+            f"  per task: median {statistics.median(seconds):.0f} s, {mean('turns'):.1f} turns,"
+            f" {mean('output_tokens'):.0f} output and {mean('reasoning_tokens'):.0f} thinking tokens;"
+            f" {sum(seconds) / 60:.1f} min in total"
+        )
+        print(
+            f"  tool errors {sum(r['tool_errors'] for r in rows)},"
+            f" largest context {max(r['peak_context'] for r in rows)} tokens"
+        )
+        failed = [
+            f"{t.split('-')[0]} ({trials.count(False)} of {len(trials)})"
+            for t, trials in tasks.items()
+            if not all(trials)
+        ]
+        print(f"  failed: {', '.join(failed) or 'none'}")
+    return 0
+
+
+def per_task(files):
+    """A Markdown table of passed trials per task, one column per file."""
+    columns = [by_task(results.rows(path)) for path in files]
+    print("| Task | " + " | ".join(Path(p).stem for p in files) + " |")
+    print("|---|" + "---|" * len(files))
+    for task in sorted({t for column in columns for t in column}):
+        cells = [f"{sum(c[task])}/{len(c[task])}" if task in c else "-" for c in columns]
+        print(f"| {task} | " + " | ".join(cells) + " |")
+    return 0
+
+
+def compare(a_path, b_path):
+    """The paired per-task difference in pass rate, b minus a, with a bootstrap interval."""
+    a, b = by_task(results.rows(a_path)), by_task(results.rows(b_path))
+    diff = stats.paired(a, b)
+    if not diff["tasks"]:
+        print("the files have no task in common")
+        return 1
+    verdict = (
+        "b passes more" if diff["low"] > 0 else "a passes more" if diff["high"] < 0 else "no clear difference"
+    )
+    print(
+        f"b minus a: {diff['difference'] * 100:+.0f} points (95 % interval {diff['low'] * 100:+.0f}"
+        f" to {diff['high'] * 100:+.0f}) over {diff['tasks']} tasks: {verdict}"
+    )
     return 0

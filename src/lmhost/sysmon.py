@@ -34,14 +34,18 @@ def sectors_read(stat):
     return int(stat.read_text().split()[2])
 
 
-def hold_memory(gib):
-    # Random pages so zram swap cannot compress them away: the hold must
-    # displace page cache the way a desktop session does.
-    block = os.urandom(MIB)
+def hold_memory(gib, compressible=False):
+    """Fill `gib` GiB of RAM: random pages, which zram cannot compress, or text pages, which it can."""
+    block = text_block() if compressible else os.urandom(MIB)
     buf = bytearray(gib * 1024 * MIB)
     for off in range(0, len(buf), MIB):
         buf[off : off + MIB] = block
     return buf
+
+
+def text_block():
+    source = Path(os.__file__).read_bytes()
+    return (source * (MIB // len(source) + 1))[:MIB]
 
 
 def mem_available():

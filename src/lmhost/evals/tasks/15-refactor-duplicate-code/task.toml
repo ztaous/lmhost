@@ -1,0 +1,2 @@
+tier = 2
+keep_passing = ["test_formats_keep.py"]

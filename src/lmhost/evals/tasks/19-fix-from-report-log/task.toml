@@ -1,0 +1,3 @@
+tier = 3
+fail_to_pass = ["test_fx_f2p.py"]
+keep_passing = ["test_fx_keep.py"]

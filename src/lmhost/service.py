@@ -8,6 +8,7 @@ from .builds import LlmError
 
 SOCKET, PROXY, ENGINE = "lmhost.socket", "lmhost-proxy.service", "lmhost-engine.service"
 CHECK, CHECK_TIMER = "lmhost-update-check.service", "lmhost-update-check.timer"
+SLICE = "lmhost.slice"
 ALL_UNITS = (SOCKET, PROXY, ENGINE, CHECK, CHECK_TIMER)
 PROXYD = "/usr/lib/systemd/systemd-socket-proxyd"
 HEADER = "# Written by lmhost from its settings: change them with `lmhost config edit`, not here.\n"
@@ -34,6 +35,7 @@ BindsTo={ENGINE}
 After={SOCKET} {ENGINE}
 
 [Service]
+Slice={SLICE}
 ExecStart={PROXYD} --exit-idle-time={cfg["service"]["idle_stop"]} 127.0.0.1:{port}
 """,
         ENGINE: f"""{HEADER}[Unit]
@@ -41,6 +43,7 @@ Description=Local LLM engine selected in {paths.CONFIG}
 StopWhenUnneeded=yes
 
 [Service]
+Slice={SLICE}
 ExecStart={paths.BIN} serve
 # systemd-socket-proxyd connects at once, so the unit counts as started only when the engine answers.
 ExecStartPost=/bin/sh -c 'until curl -sf http://127.0.0.1:{port}/health > /dev/null; \

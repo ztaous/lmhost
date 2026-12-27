@@ -21,6 +21,7 @@ ROCM_PACKAGES = (
     "rocblas",
     "hipblas",
 )
+MESA_PACKAGE = "mesa-vulkan-drivers"
 INFO = "build-info.json"
 
 
@@ -106,14 +107,18 @@ def rocm_changes(record, versions=None):
     ]
 
 
-def rocm_versions():
+def package_versions(names):
     out = subprocess.run(
-        ["rpm", "-q", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n", *ROCM_PACKAGES],
+        ["rpm", "-q", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n", *names],
         capture_output=True,
         text=True,
     ).stdout
-    found = dict(line.split(" ", 1) for line in out.splitlines() if line.split(" ", 1)[0] in ROCM_PACKAGES)
-    return {name: found.get(name, "not installed") for name in ROCM_PACKAGES}
+    found = dict(line.split(" ", 1) for line in out.splitlines() if line.split(" ", 1)[0] in names)
+    return {name: found.get(name, "not installed") for name in names}
+
+
+def rocm_versions():
+    return package_versions(ROCM_PACKAGES)
 
 
 def run(cmd, **kw):
@@ -154,16 +159,19 @@ def new_build(engine, ref):
     return build
 
 
-def finish(engine, build, ref, commit, cfg, **extra):
+def finish(engine, build, ref, commit, cfg, backend="rocm", **extra):
     record = {
         "engine": engine,
         "ref": ref,
         "commit": commit,
         "built": datetime.now().isoformat(timespec="seconds"),
-        "gpu_target": cfg["gpu"]["build_target"],
-        "rocm": rocm_versions(),
+        "backend": backend,
         **extra,
     }
+    if backend == "rocm":
+        record |= {"gpu_target": cfg["gpu"]["build_target"], "rocm": rocm_versions()}
+    else:
+        record["mesa"] = package_versions([MESA_PACKAGE])[MESA_PACKAGE]
     write_info(build, record)
     return record
 
@@ -178,9 +186,7 @@ def write_info(build, record):
     tmp.replace(Path(build) / INFO)
 
 
-LLAMA_FLAGS = (
-    "-DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DGGML_HIP=ON -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON"
-)
+LLAMA_FLAGS = "-DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON"
 STRATA_FLAGS = (
     "-DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_BUILD_TESTS=OFF"
     " -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_GEOMETRY=q4_lite"
@@ -192,16 +198,24 @@ def cmake(src, tree, flags, targets, env=None):
     run(["cmake", "--build", tree, "-j", str(os.cpu_count()), "--target", *targets], env=env)
 
 
+def backend(record):
+    return (record or {}).get("backend", "rocm")
+
+
 def build_llama(cfg, ref):
     src, commit = fetch("llama", ref)
-    rocm, llvm = hip_toolchain()
-    tree = paths.SRC / "llama.cpp-build"
-    flags = [*LLAMA_FLAGS.split(), f"-DGPU_TARGETS={cfg['gpu']['build_target']}"]
-    env = {**os.environ, "HIPCXX": str(llvm / "clang"), "HIP_PATH": str(rocm)}
+    chosen = cfg["llama"]["backend"]
+    tree = paths.SRC / ("llama.cpp-build" if chosen == "rocm" else f"llama.cpp-build-{chosen}")
+    if chosen == "vulkan":
+        flags, env = [*LLAMA_FLAGS.split(), "-DGGML_VULKAN=ON"], None
+    else:
+        rocm, llvm = hip_toolchain()
+        flags = [*LLAMA_FLAGS.split(), "-DGGML_HIP=ON", f"-DGPU_TARGETS={cfg['gpu']['build_target']}"]
+        env = {**os.environ, "HIPCXX": str(llvm / "clang"), "HIP_PATH": str(rocm)}
     cmake(src, tree, flags, ["llama-server", "llama-bench", "llama-cli"], env)
     build = new_build("llama", ref)
     shutil.copytree(tree / "bin", build / "bin", symlinks=True)
-    return build, finish("llama", build, ref, commit, cfg)
+    return build, finish("llama", build, ref, commit, cfg, backend=chosen)
 
 
 def build_strata(cfg, ref):

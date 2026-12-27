@@ -1,0 +1,8 @@
+2026-12-03 02:00:01 INFO  fx report started: invoices.csv
+2026-12-03 02:00:01 INFO  CHF     3,000.00 = USD     3,795.00
+2026-12-03 02:00:01 INFO  EUR     3,250.00 = USD     3,661.25
+2026-12-03 02:00:01 INFO  GBP     3,000.00 = USD     3,471.00
+2026-12-03 02:00:01 INFO  JPY    45,000.00 = USD    48,825.00
+2026-12-03 02:00:01 INFO  USD       999.00 = USD     1,083.92
+2026-12-03 02:00:01 INFO  fx report finished
+2026-12-03 09:14:22 NOTE  (finance) These totals do not match the rate files. Even the USD invoices changed value.

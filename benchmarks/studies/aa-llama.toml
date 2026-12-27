@@ -1,0 +1,12 @@
+# A/A: the same settings twice, to measure the noise of llama.cpp speeds.
+name = "aa-llama"
+preset = "quick"
+blocks = 4
+
+[[variants]]
+label = "a"
+settings = { model = "qwen3-5-9b" }
+
+[[variants]]
+label = "b"
+settings = { model = "qwen3-5-9b" }

@@ -87,7 +87,8 @@ def install(cfg, engine, ref):
     if config.model_for(cfg, engine) is None:
         raise LlmError(selftest.no_model(engine))
     now = builds.current(engine)
-    build = now if now and current_ref(engine) == ref else built(cfg, engine, ref, now)
+    keep = now and current_ref(engine) == ref and same_backend(cfg, engine, now)
+    build = now if keep else built(cfg, engine, ref, now)
     return try_build(cfg, engine, build or new_build(cfg, engine, ref), now, compare=False)
 
 
@@ -104,7 +105,7 @@ def update(cfg, engine, rebuild=False):
     if rebuild:
         if now is None:
             raise LlmError(f"{engine} is not installed: lmhost engine install {engine}")
-        return try_build(cfg, engine, new_build(cfg, engine, have), now, compare=True)
+        return try_build(cfg, engine, new_build(cfg, engine, have), now, same_backend(cfg, engine, now))
     if pin(cfg, engine):
         print(f"{engine}: pinned (updates.pin_{engine}), skipped")
         return True
@@ -118,9 +119,15 @@ def update(cfg, engine, rebuild=False):
             f"{engine}: {back.name} was rolled back; to use it again: {builds.install_command(engine, ref)}"
         )
         return True
-    return try_build(
-        cfg, engine, built(cfg, engine, ref, now) or new_build(cfg, engine, ref), now, compare=True
-    )
+    build = built(cfg, engine, ref, now) or new_build(cfg, engine, ref)
+    return try_build(cfg, engine, build, now, compare=not now or same_backend(cfg, engine, now))
+
+
+def same_backend(cfg, engine, build):
+    """True when `build` uses the GPU backend that the settings ask for. A build of another backend is not
+    compared for speed with the new one: the settings chose the backend."""
+    wanted = cfg["llama"]["backend"] if engine == "llama" else "rocm"
+    return builds.backend(builds.info(build)) == wanted
 
 
 def new_build(cfg, engine, ref):
@@ -134,8 +141,10 @@ def try_build(cfg, engine, build, now, compare):
     if engine == "strata":
         strata.prepare(cfg, build)
     with selftest.api_paused():
-        old = selftest.run(cfg, engine, now, pause=False) if compare and now else None
-        new = selftest.run(cfg, engine, build, pause=False)
+        if compare and now:
+            old, new = selftest.run_builds(cfg, engine, [now, build], pause=False)
+        else:
+            old, new = None, selftest.run(cfg, engine, build, pause=False)
     ok, reason = decide(new, old)
     ref = builds.info(build)["ref"]
     if build == now:
@@ -155,15 +164,16 @@ def try_build(cfg, engine, build, now, compare):
 
 def built(cfg, engine, ref, now):
     """A build of `ref` that is not current, such as one that an earlier update held back.
-    A build made before a ROCm update or for another GPU target is not reused."""
+    A build of another backend, or a ROCm build made before a ROCm update or for another GPU target,
+    is not reused."""
     rocm, target = builds.rocm_versions(), cfg["gpu"]["build_target"]
 
     def reusable(build):
         record = builds.info(build)
-        return (
-            record["ref"] == ref
-            and record.get("gpu_target") == target
-            and not builds.rocm_changes(record, rocm)
+        if record["ref"] != ref or not same_backend(cfg, engine, build):
+            return False
+        return builds.backend(record) != "rocm" or (
+            record.get("gpu_target") == target and not builds.rocm_changes(record, rocm)
         )
 
     return next((b for b in builds.finished(engine) if b != now and reusable(b)), None)

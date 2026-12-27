@@ -122,6 +122,14 @@ def launch(cfg, model, build, port, name="strata"):
     return argv, build / "terminal"
 
 
+def page_cache_files(cfg, model, build):
+    """The files the engine reads through the page cache while it runs."""
+    if model["engine"] == "llama":
+        return [config.model_file(cfg, model)]
+    data = strata.data_dir(model, builds.info(build))
+    return [data / strata.TRUNK, *(p for p in (data / "pack").rglob("*") if p.is_file())]
+
+
 def serve(cfg):
     model = config.selected(cfg)
     build = builds.require_current(model["engine"])

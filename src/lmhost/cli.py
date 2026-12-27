@@ -9,7 +9,21 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import builds, config, doctor, engines, gguf, gpu, opencode, paths, selftest, service, strata, updates
+from . import (
+    builds,
+    config,
+    doctor,
+    engines,
+    gguf,
+    gpu,
+    memory,
+    opencode,
+    paths,
+    selftest,
+    service,
+    strata,
+    updates,
+)
 from .builds import LlmError
 from .config import ConfigError
 from .install import install_info
@@ -261,6 +275,22 @@ def state():
     return "off: the socket is not listening (run ./install.sh in the repo)"
 
 
+def memory_rows(cfg, model):
+    """The share of the model files in RAM and, while the engine runs, its memory use and pressure."""
+    rows = []
+    build = builds.current(model["engine"])
+    files = [f for f in engines.page_cache_files(cfg, model, build) if f.is_file()] if build else []
+    if files:
+        total = sum(f.stat().st_size for f in files)
+        cached = sum(memory.resident_bytes(f) for f in files)
+        rows.append(("model RAM", f"{cached / memory.GIB:.1f} of {memory.gib(total)} of model data in RAM"))
+    state = memory.slice_state()
+    if state:
+        pressure = "-" if state["pressure"] is None else f"{state['pressure']:.1f} %"
+        rows.append(("memory", f"{memory.gib(state['current'])} in use, pressure {pressure}"))
+    return rows
+
+
 def status(_args):
     cfg = config.load()
     chosen = config.selected(cfg)
@@ -279,6 +309,7 @@ def status(_args):
     if dev:
         used, total = gpu.vram_mib(dev)
         rows.append(("VRAM", f"{used} of {total} MiB in use"))
+    rows += memory_rows(cfg, chosen)
     info = install_info()
     tool = paths.short(paths.BIN) + (
         f", from {paths.short(info['repo'])} at {info['commit']}" if info else ""
@@ -501,7 +532,7 @@ def parser():
         p.set_defaults(run=run)
         return p
 
-    command("status", status, "Show the selected preset, engine builds, API address and VRAM use")
+    command("status", status, "Show the selected preset, engine builds, API address, and VRAM and RAM use")
     command("start", start, "Load the selected model now")
     command("stop", stop, "Unload the model and free the GPU")
     lg = command("logs", logs, "Show the service log")
@@ -544,7 +575,8 @@ def parser():
     eu.add_argument(
         "--rebuild",
         action="store_true",
-        help="rebuild the current version, as after a ROCm update (default: the selected preset's engine)",
+        help="rebuild the current version, after a ROCm update or a backend change"
+        " (default: the selected preset's engine)",
     )
     eu.add_argument("--check", action="store_true", help="only list newer releases")
     eu.add_argument("--notify", action="store_true", help=argparse.SUPPRESS)

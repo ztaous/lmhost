@@ -1,0 +1,19 @@
+$ python3 -m ledger summary data/2026-11.csv
+Traceback (most recent call last):
+  File "<frozen runpy>", line 201, in _run_module_as_main
+  File "<frozen runpy>", line 87, in _run_code
+  File "ledger/__main__.py", line 17, in <module>
+    sys.exit(main(sys.argv[1:]))
+             ~~~~^^^^^^^^^^^^^^
+  File "ledger/__main__.py", line 13, in main
+    print(monthly_summary(read_entries(argv[1])))
+                          ~~~~~~~~~~~~^^^^^^^^^
+  File "ledger/io.py", line 12, in read_entries
+    return [row_entry(row) for row in csv.DictReader(f)]
+            ~~~~~~~~~^^^^^
+  File "ledger/io.py", line 19, in row_entry
+    cents=parse_amount(row["amount"], row["currency"]),
+          ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "ledger/parse.py", line 21, in parse_amount
+    raise ValueError(f"amount not understood: {text!r}")
+ValueError: amount not understood: '1.234,50'

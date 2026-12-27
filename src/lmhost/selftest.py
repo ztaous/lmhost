@@ -12,7 +12,7 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 
-from . import bench, builds, config, doctor, engines, paths, service
+from . import bench, builds, config, doctor, engines, paths, results, service
 from .builds import LlmError
 
 START_LIMIT = 300
@@ -122,49 +122,84 @@ def ask(url, model, text, max_tokens, tools=None):
     return bench.request(url, model["name"], messages, max_tokens, REQUEST_LIMIT, tools)
 
 
-def checks(url, model):
-    """The chat and tool-call results and the best speeds of RUNS runs."""
-    ask(url, model, "Say hello.", 8)
+def correctness(url, model):
     chat = ask(url, model, "Reply with the single word: ready", 16)
     tool = ask(url, model, bench.TOOL_ASK, 256, bench.TOOLS)
+    return {"chat": "ready" in chat["text"].lower(), "tool_call": bench.good_call(tool)}
+
+
+def speeds(url, model, runs):
     prompt = bench.filler(4096) + "\n\nSummarize the code above in one sentence."
-    gen = max(ask(url, model, bench.STORY, 128)["tg_ts"] or 0 for _ in range(RUNS))
-    pp = max(ask(url, model, prompt, 1)["pp_ts"] or 0 for _ in range(RUNS))
-    return {
-        "chat": "ready" in chat["text"].lower(),
-        "tool_call": bench.good_call(tool),
-        "gen_tps": round(gen, 1),
-        "pp_tps": round(pp, 1),
-    }
+    gen = [ask(url, model, bench.STORY, 128)["tg_ts"] or 0 for _ in range(runs)]
+    pp = [ask(url, model, prompt, 1)["pp_ts"] or 0 for _ in range(runs)]
+    return gen, pp
+
+
+def slots(tested):
+    """(build, speed runs) in test order. Two builds alternate, A B B A, one speed run per start, so a
+    drift in temperature or system load during the test affects both builds alike."""
+    if len(tested) == 1:
+        return [(tested[0], RUNS)]
+    a, b = tested
+    return [(a, 1), (b, 1), (b, 1), (a, 1)]
 
 
 def run(cfg, engine, build, pause=True):
     """Test a build with its engine's model, record the result in its build-info.json, and return it."""
-    record = builds.info(build)
-    if record is None:
-        raise LlmError(f"not a finished build: {build}")
+    return run_builds(cfg, engine, [build], pause)[0]
+
+
+def run_builds(cfg, engine, tested, pause=True):
+    """Test one build, or two builds in alternating starts; record each result in its build-info.json."""
+    for build in tested:
+        if builds.info(build) is None:
+            raise LlmError(f"not a finished build: {build}")
     model = config.model_for(cfg, engine)
     if model is None:
         raise LlmError(no_model(engine))
     paths.LOGS.mkdir(parents=True, exist_ok=True)
     log = paths.LOGS / f"selftest-{engine}.log"
-    print(f"testing {engine} {build.name}", flush=True)
+    print(f"testing {engine} {' and '.join(b.name for b in tested)}", flush=True)
     started = time.monotonic()
-    result = {
-        "time": datetime.now().isoformat(timespec="seconds"),
-        "model": config.model_file(cfg, model).name,
-    }
+    found = {build: {"gen_runs": [], "pp_runs": []} for build in tested}
+    order = slots(tested)
+    head = results.manifest(cfg, None, config.model_file(cfg, model), order=[b.name for b, _ in order])
     with api_paused() if pause else nullcontext():
-        try:
-            with running(cfg, model, build, log) as url:
-                result |= checks(url, model)
-        except (LlmError, OSError, http.client.HTTPException, json.JSONDecodeError) as e:
-            result |= {"chat": False, "tool_call": False, "error": str(e)}
-    result["passed"] = result["chat"] and result["tool_call"]
-    record["selftest"] = result
-    builds.write_info(build, record)
-    print(f"{describe(result)} ({time.monotonic() - started:.0f} s)")
-    return result
+        for build, runs in order:
+            result = found[build]
+            if "error" in result:
+                continue
+            try:
+                with running(cfg, model, build, log) as url:
+                    ask(url, model, "Say hello.", 8)
+                    if "chat" not in result:
+                        result |= correctness(url, model)
+                    gen, pp = speeds(url, model, runs)
+                    result["gen_runs"] += [round(x, 1) for x in gen]
+                    result["pp_runs"] += [round(x, 1) for x in pp]
+            except (LlmError, OSError, http.client.HTTPException, json.JSONDecodeError) as e:
+                result |= {"chat": False, "tool_call": False, "error": str(e)}
+    out = []
+    for build in tested:
+        result = found[build]
+        record = builds.info(build)
+        result = {
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "model": config.model_file(cfg, model).name,
+            "chat": result.get("chat", False),
+            "tool_call": result.get("tool_call", False),
+            "gen_tps": max(result["gen_runs"], default=0),
+            "pp_tps": max(result["pp_runs"], default=0),
+            **result,
+        }
+        result["passed"] = result["chat"] and result["tool_call"]
+        result["manifest"] = head | results.build_fields(build)
+        record["selftest"] = result
+        builds.write_info(build, record)
+        print(f"{build.name}: {describe(result)}")
+        out.append(result)
+    print(f"tested in {time.monotonic() - started:.0f} s")
+    return out
 
 
 def describe(result):

@@ -36,6 +36,9 @@ class ParseTest(unittest.TestCase):
         self.assertEqual((e.message, e.line), ("models.a.context must be an integer", 4))
         self.assertIn("list of strings", self.error("[strata]\nextra_args = [1]\n").message)
         self.assertIn("must be an integer", self.error("[llama]\nthreads = true\n").message)
+        self.assertEqual(
+            self.error('[llama]\nbackend = "cuda"\n').message, "llama.backend must be rocm or vulkan"
+        )
 
     def test_values_are_checked(self):
         self.assertIn("one of", self.error('[models.a]\nfile = "a"\nengine = "vllm"\n').message)

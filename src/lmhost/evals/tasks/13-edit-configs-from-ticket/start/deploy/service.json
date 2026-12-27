@@ -1,0 +1,6 @@
+{
+  "service": "orders",
+  "image": "registry.internal/orders:2.4.1",
+  "ports": [{"container": 8000, "public": 443}],
+  "env": {"ORDERS_ENV": "production"}
+}

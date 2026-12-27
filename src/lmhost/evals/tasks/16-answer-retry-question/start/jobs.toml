@@ -1,0 +1,10 @@
+[defaults]
+retries = 5
+backoff_seconds = 30
+
+[jobs.report]
+schedule = "hourly"
+
+[jobs.cleanup]
+schedule = "daily"
+retries = 8

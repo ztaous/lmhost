@@ -48,7 +48,14 @@ class UpdateTest(unittest.TestCase):
         def build(cfg, ref):
             folder = builds.new_build("llama", ref)
             (folder / builds.INFO).write_text(
-                json.dumps({"ref": ref, "built": folder.name, "gpu_target": "gfx1030"})
+                json.dumps(
+                    {
+                        "ref": ref,
+                        "built": folder.name,
+                        "gpu_target": "gfx1030",
+                        "backend": cfg["llama"]["backend"],
+                    }
+                )
             )
             return folder, builds.info(folder)
 
@@ -64,6 +71,13 @@ class UpdateTest(unittest.TestCase):
             mock.patch.object(releases, "latest", lambda engine: "b3"),
             mock.patch.object(selftest, "api_paused", nullcontext),
             mock.patch.object(selftest, "run", run),
+            mock.patch.object(
+                selftest,
+                "run_builds",
+                lambda cfg, engine, tested, pause=True: [
+                    run(cfg, engine, folder, pause) for folder in tested
+                ],
+            ),
             mock.patch.object(builds, "rocm_versions", dict),
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
@@ -154,6 +168,23 @@ class UpdateTest(unittest.TestCase):
         now = self.builds.current("llama")
         self.assertNotEqual(now, old.resolve())
         self.assertEqual(self.builds.info(now)["ref"], "b2")
+
+    def test_a_backend_change_builds_again_without_a_speed_comparison(self):
+        made, _ = self.build(self.cfg, "b2")
+        old = made.rename(made.with_name("b2-rocm"))
+        self.builds.switch("llama", old)
+        vulkan = config.parse('[llama]\nbackend = "vulkan"\n')
+        with mock.patch.object(selftest, "run_builds", side_effect=AssertionError("compared")):
+            self.assertTrue(updates.install(vulkan, "llama", "b2"))
+            installed = self.builds.current("llama")
+            self.assertNotEqual(installed, old.resolve())
+            self.builds.switch("llama", old)
+            installed.rename(installed.with_name("b2-vulkan"))
+            self.assertTrue(updates.update(vulkan, "llama", rebuild=True))
+            self.builds.switch("llama", old)
+            self.assertTrue(updates.update(vulkan, "llama"))
+        now = self.builds.info(self.builds.current("llama"))
+        self.assertEqual((now["ref"], builds.backend(now)), ("b3", "vulkan"))
 
     def test_a_build_made_before_a_rocm_update_is_built_again(self):
         old, _ = self.build(self.cfg, "b2")

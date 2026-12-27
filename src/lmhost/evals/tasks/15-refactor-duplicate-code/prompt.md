@@ -1,0 +1,1 @@
+render_text, render_markdown and render_grid in formats.py repeat the same code: they convert the cell values to text, compute the column widths, find the numeric columns and align the cells. Move that shared code into one helper function that all three use. The output of each function must not change.

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lmhost import builds, paths, strata
+from lmhost import builds, config, paths, strata
 
 
 class StoreTest(unittest.TestCase):
@@ -74,6 +74,48 @@ class StoreTest(unittest.TestCase):
         unused.mkdir()
         self.assertEqual(strata.prune({"aaa"}), [unused])
         self.assertTrue(used.exists())
+
+
+class LlamaBuildTest(unittest.TestCase):
+    def build(self, backend):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cfg = config.parse(f'[llama]\nbackend = "{backend}"\n')
+        commands = []
+
+        def run(cmd, **kw):
+            commands.append((cmd, kw.get("env")))
+            if cmd[:2] == ["cmake", "--build"]:
+                (Path(cmd[2]) / "bin").mkdir(parents=True)
+
+        with (
+            mock.patch.object(paths, "BUILDS", root / "builds"),
+            mock.patch.object(paths, "SRC", root / "src"),
+            mock.patch.object(builds, "fetch", return_value=(root / "src/llama.cpp", "c0ffee")),
+            mock.patch.object(builds, "hip_toolchain", return_value=(Path("/rocm"), Path("/llvm"))),
+            mock.patch.object(builds, "rocm_versions", return_value={"rocm-hip": "7.2"}),
+            mock.patch.object(builds, "package_versions", return_value={"mesa-vulkan-drivers": "26.2"}),
+            mock.patch.object(builds, "run", run),
+        ):
+            _, record = builds.build_llama(cfg, "b1")
+        return commands[0], record
+
+    def test_rocm_and_vulkan_builds(self):
+        (configure, env), record = self.build("rocm")
+        self.assertIn("-DGGML_HIP=ON", configure)
+        self.assertEqual(env["HIP_PATH"], "/rocm")
+        self.assertEqual((record["backend"], record["rocm"]), ("rocm", {"rocm-hip": "7.2"}))
+        (configure, env), record = self.build("vulkan")
+        self.assertIn("-DGGML_VULKAN=ON", configure)
+        self.assertNotIn("-DGGML_HIP=ON", configure)
+        self.assertTrue(str(configure[configure.index("-B") + 1]).endswith("llama.cpp-build-vulkan"))
+        self.assertIsNone(env)
+        self.assertEqual(record["backend"], "vulkan")
+        self.assertNotIn("rocm", record)
+        self.assertEqual(record["mesa"], "26.2")
+        self.assertEqual(builds.rocm_changes(record, {"rocm-hip": "7.3"}), [])
+        self.assertEqual(builds.backend({}), "rocm")
 
 
 if __name__ == "__main__":

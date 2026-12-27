@@ -1,0 +1,10 @@
+date,payee,amount,currency,category
+2026-11-01,Rent,"-1,450.00",USD,housing
+2026-11-02,Corner Market,-82.45,USD,groceries
+2026-11-03,City Transit,-25.00,USD,transport
+2026-11-05,Hotel Aurora,"-1.234,50",EUR,leisure
+2026-11-06,Bäckerei Kern,"-12,80",EUR,groceries
+2026-11-09,Pharmacy,-18.20,USD,health
+2026-11-12,Salary,"4,200.00",USD,
+2026-11-14,Museum Shop,"-45,00",EUR,leisure
+2026-11-20,Corner Market,-61.10,USD,groceries

@@ -1,5 +1,9 @@
+import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lmhost import config, engines, paths
 
@@ -104,6 +108,107 @@ class EngineArgsTest(unittest.TestCase):
         self.assertEqual(conf["args"][conf["args"].index("--conversation-cache-mib") + 1], "512")
         self.assertEqual(conf["args"][conf["args"].index("--kv") + 1], "fp16")
         self.assertEqual(conf["env"], {})
+
+
+class LaunchTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.model = self.dir / "m.gguf"
+        self.model.write_bytes(b"m" * 4096)
+        for patcher in (
+            mock.patch.object(paths, "LOGS", self.dir / "logs"),
+            mock.patch.object(paths, "MODELS", self.dir / "models"),
+            mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.dir / "run")}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def settings(self, engine):
+        return config.parse(f'[models.a]\nfile = "{self.model}"\nengine = "{engine}"\nname = "a"\n')
+
+    def test_a_missing_model_file_stops_the_start(self):
+        cfg = config.parse('[models.a]\nfile = "/nonexistent/m.gguf"\nengine = "llama"\n')
+        with self.assertRaisesRegex(engines.LlmError, "model file not found"):
+            engines.launch(cfg, config.selected(cfg), Path("/b"), 8081)
+
+    def test_llama_drops_the_strata_data_and_reads_its_own_file(self):
+        cfg = self.settings("llama")
+        other = self.dir / "strata-data"
+        other.mkdir()
+        (other / "trunk40.gguf").write_bytes(b"t")
+        with (
+            mock.patch.object(engines, "strata_data", return_value=other),
+            mock.patch.object(engines, "drop_cache") as drop,
+            mock.patch.object(engines, "read_through") as read,
+        ):
+            argv, cwd = engines.launch(cfg, config.selected(cfg), Path("/b"), 8081)
+        drop.assert_called_once_with(other / "trunk40.gguf")
+        read.assert_called_once_with(self.model)
+        self.assertEqual((argv[0], cwd), ("/b/bin/llama-server", None))
+
+    def test_strata_needs_the_converted_model(self):
+        cfg = self.settings("strata")
+        build = self.dir / "build"
+        build.mkdir()
+        (build / "build-info.json").write_text(json.dumps({"conversion": "c1", "ref": "v0.2.41"}))
+        with self.assertRaisesRegex(
+            engines.LlmError, "not converted for this build: run lmhost engine install"
+        ):
+            engines.launch(cfg, config.selected(cfg), build, 8081)
+
+    def test_strata_writes_its_config_and_reads_the_trunk(self):
+        cfg = self.settings("strata")
+        build = self.dir / "build"
+        build.mkdir()
+        (build / "build-info.json").write_text(json.dumps({"conversion": "c1", "ref": "v0.2.41"}))
+        data = engines.strata.data_dir(config.selected(cfg), {"conversion": "c1"})
+        data.mkdir(parents=True)
+        (data / engines.strata.DONE).touch()
+        (data / engines.strata.TRUNK).write_bytes(b"t" * 100)
+        argv, cwd = engines.launch(cfg, config.selected(cfg), build, 8081, name="test-strata")
+        self.assertEqual(argv[1:3], ["-m", "serve.server"])
+        self.assertEqual(argv[-2:], ["--port", "8081"])
+        self.assertEqual(cwd, build / "terminal")
+        conf = json.loads((self.dir / "run/lmhost/test-strata.json").read_text())
+        self.assertEqual((conf["port"], conf["aliases"]), (8081, ["a"]))
+
+    def test_serve_execs_the_current_build_with_the_gpu_settings(self):
+        with (
+            mock.patch.object(engines.builds, "require_current", return_value=Path("/b")),
+            mock.patch.object(engines, "launch", return_value=(["/b/bin/llama-server", "-m", "x"], "/tmp")),
+            mock.patch.object(engines.os, "chdir") as chdir,
+            mock.patch.object(engines.os, "execve") as execve,
+        ):
+            engines.serve(self.settings("llama"))
+        chdir.assert_called_once_with("/tmp")
+        path, argv, env = execve.call_args.args
+        self.assertEqual((path, argv), ("/b/bin/llama-server", ["/b/bin/llama-server", "-m", "x"]))
+        self.assertEqual(env["HSA_OVERRIDE_GFX_VERSION"], "10.3.0")
+
+    def test_strata_page_cache_files_are_the_converted_files(self):
+        cfg = config.parse(f'[models.a]\nfile = "{self.model}"\nengine = "strata"\n')
+        build = self.dir / "build"
+        build.mkdir()
+        (build / "build-info.json").write_text(json.dumps({"conversion": "c1"}))
+        data = engines.strata.data_dir(config.selected(cfg), {"conversion": "c1"})
+        (data / "pack" / "experts").mkdir(parents=True)
+        (data / engines.strata.TRUNK).write_bytes(b"t" * 100)
+        (data / "pack" / "a.bin").write_bytes(b"p" * 30)
+        (data / "pack" / "experts" / "b.bin").write_bytes(b"p" * 20)
+        files = engines.page_cache_files(cfg, config.selected(cfg), build)
+        expected = [data / engines.strata.TRUNK, data / "pack/a.bin", data / "pack/experts/b.bin"]
+        self.assertEqual(sorted(files), sorted(expected))
+
+    def test_page_cache_helpers_read_and_drop_a_file(self):
+        engines.read_through(self.model)
+        engines.drop_cache(self.model)
+        engines.drop_cache(self.dir / "missing")
+
+    def test_strata_data_needs_a_build_and_a_strata_preset(self):
+        with mock.patch.object(engines.builds, "current", return_value=None):
+            self.assertIsNone(engines.strata_data(DEFAULTS))
 
 
 if __name__ == "__main__":

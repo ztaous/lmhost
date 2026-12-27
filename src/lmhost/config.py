@@ -10,13 +10,14 @@ from pathlib import Path
 from . import paths
 
 ENGINES = ("strata", "llama")
+BACKENDS = ("rocm", "vulkan")
 QWEN4 = "qwen4"
 
 DEFAULTS = {
     "model": QWEN4,
     "service": {"listen": "127.0.0.1:8080", "idle_stop": "15min"},
     "strata": {"kv": "int8", "cache_mib": 2048, "extra_args": []},
-    "llama": {"ubatch": 2048, "threads": 6, "cache_ram_mib": 2048, "extra_args": []},
+    "llama": {"backend": "rocm", "ubatch": 2048, "threads": 6, "cache_ram_mib": 2048, "extra_args": []},
     "gpu": {"build_target": "gfx1030", "hsa_override": "10.3.0"},
     "updates": {"check": "weekly", "keep_builds": 2, "pin_llama": "", "pin_strata": ""},
     "models": {},
@@ -56,6 +57,7 @@ NOTES = {
     ("strata", "kv"): "int8 | fp16: KV cache format; int8 takes half the memory",
     ("strata", "cache_mib"): "conversation cache in RAM",
     ("strata", "extra_args"): "more arguments for the Strata engine",
+    ("llama", "backend"): "rocm | vulkan: the GPU backend of new builds; a change needs a rebuild",
     ("llama", "ubatch"): "prompt batch size",
     ("llama", "threads"): "CPU threads",
     ("llama", "cache_ram_mib"): "prompt cache in RAM",
@@ -129,6 +131,8 @@ def _check_value(table, key, value):
             return "service.listen must be IP:PORT, with a port below 65535"
     if name == "strata.kv" and value not in ("int8", "fp16"):
         return "strata.kv must be int8 or fp16"
+    if name == "llama.backend" and value not in BACKENDS:
+        return "llama.backend must be rocm or vulkan"
     if name == "updates.check" and value not in ("weekly", "off"):
         return "updates.check must be weekly or off"
     if name == "service.idle_stop" and not TIME_SPAN.match(value):
